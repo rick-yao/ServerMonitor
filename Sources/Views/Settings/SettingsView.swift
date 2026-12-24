@@ -1,0 +1,150 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @Bindable var store: MonitorStore
+
+    init(store: MonitorStore) {
+        self.store = store
+    }
+
+    var body: some View {
+        TabView {
+            generalTab
+                .tabItem {
+                    Label("通用", systemImage: "gearshape")
+                }
+
+            displayAndNetworkTab
+                .tabItem {
+                    Label("显示与网络", systemImage: "network")
+                }
+
+            menuBarTab
+                .tabItem {
+                    Label("菜单栏", systemImage: "menubar.rectangle")
+                }
+        }
+        .frame(width: 520, height: 390)
+    }
+
+    // MARK: - 通用
+
+    private var generalTab: some View {
+        Form {
+            Section("采样与趋势") {
+                Picker(
+                    "采样刷新间隔",
+                    selection: Binding(
+                        get: { store.settings.refreshInterval },
+                        set: { store.setRefreshInterval($0) }
+                    )
+                ) {
+                    ForEach(RefreshInterval.allCases) { interval in
+                        Text(interval.label).tag(interval)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("默认趋势图时间窗口", selection: $store.settings.chartTimeRange) {
+                    ForEach(ChartTimeRange.allCases) { range in
+                        Text(range.label).tag(range)
+                    }
+                }
+            }
+
+            Section("窗口与后台运行") {
+                Toggle("关闭主窗口时保持菜单栏后台运行", isOn: $store.settings.keepRunningOnWindowClose)
+            }
+
+            Section("演示预览") {
+                Toggle(
+                    "启用演示数据模式",
+                    isOn: Binding(
+                        get: { store.settings.demoModeEnabled },
+                        set: { store.setDemoMode($0) }
+                    )
+                )
+                Text("开启后将展示内置的模拟 Debian / Ubuntu 服务器及实时波动指标，不会连接真实主机，也不会覆盖已保存的服务器列表。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 显示与网络
+
+    private var displayAndNetworkTab: some View {
+        Form {
+            Section("网速显示") {
+                Picker("网速显示单位", selection: $store.settings.speedUnit) {
+                    ForEach(SpeedUnit.allCases) { unit in
+                        Text(unit.label).tag(unit)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+            }
+
+            Section("默认过滤项") {
+                Toggle("默认显示虚拟网卡", isOn: $store.settings.showVirtualNetworkInterfaces)
+                Text("包含 docker0、veth*、br-* 与 lo 等虚拟或回环网络接口。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("默认显示系统挂载点", isOn: $store.settings.showAllDiskMounts)
+                Text("包含 tmpfs、devtmpfs、squashfs、overlay 等系统伪文件系统挂载点。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 菜单栏
+
+    private var menuBarTab: some View {
+        Form {
+            Section("菜单栏状态图标") {
+                Toggle("显示菜单栏图标", isOn: $store.settings.showMenuBarIcon)
+            }
+
+            Section("常驻状态展示") {
+                Picker("菜单栏常驻展示方式", selection: $store.settings.pinnedMenuBarMetric) {
+                    Text("仅图标").tag(PinnedMenuBarMetric.iconOnly)
+                    Text("钉选服务器 CPU").tag(PinnedMenuBarMetric.cpu)
+                    Text("钉选服务器网速").tag(PinnedMenuBarMetric.network)
+                }
+                .disabled(!store.settings.showMenuBarIcon)
+
+                Picker("钉选服务器", selection: $store.settings.pinnedMenuBarServerID) {
+                    Text("自动（首台在线服务器）").tag(UUID?.none)
+                    ForEach(store.servers) { server in
+                        Text(server.config.name).tag(Optional(server.id))
+                    }
+                }
+                .disabled(!store.settings.showMenuBarIcon || store.settings.pinnedMenuBarMetric == .iconOnly)
+
+                if store.settings.showMenuBarIcon {
+                    HStack {
+                        Text("当前预览")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        MenuBarLabelView(store: store)
+                            .font(.callout)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+#Preview("设置窗口") {
+    let settings = AppSettings(defaults: UserDefaults(suiteName: "preview.settings")!, launchArguments: ["--demo"])
+    let store = MonitorStore(services: .stub, settings: settings)
+    store.bootstrap()
+    return SettingsView(store: store)
+}

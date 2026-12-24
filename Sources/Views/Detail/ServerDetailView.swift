@@ -1,0 +1,635 @@
+import SwiftUI
+
+/// Full modular monitoring dashboard for a single remote Linux server.
+struct ServerDetailView: View {
+    let runtime: ServerRuntimeState
+    let store: MonitorStore
+
+    @State private var containerWidth: CGFloat = 1040
+
+    init(runtime: ServerRuntimeState, store: MonitorStore) {
+        self.runtime = runtime
+        self.store = store
+    }
+
+    private var isTwoColumnLayout: Bool {
+        containerWidth >= 900
+    }
+
+    private var isConnectionDegraded: Bool {
+        !runtime.connectionState.isConnected
+    }
+
+    private var selectedTimeRange: ChartTimeRange {
+        store.settings.chartTimeRange
+    }
+
+    private var referenceDate: Date {
+        runtime.lastUpdated ?? runtime.history.last?.timestamp ?? Date()
+    }
+
+    private var historyWindow: [TimeSeriesPoint] {
+        runtime.history.suffix(for: selectedTimeRange, relativeTo: referenceDate)
+    }
+
+    private var availableExtensionSlots: [MetricExtensionSlot] {
+        runtime.extensionSlots.filter(\.isAvailable)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if isConnectionDegraded {
+                    ConnectionStatusBanner(runtime: runtime, store: store)
+                }
+
+                BasicInfoHeaderView(runtime: runtime, store: store)
+
+                if let snapshot = runtime.latestSnapshot {
+                    dashboardContent(for: snapshot)
+                        .opacity(isConnectionDegraded ? 0.62 : 1.0)
+                        .animation(.easeInOut(duration: 0.2), value: isConnectionDegraded)
+                } else {
+                    emptySnapshotPlaceholder
+                }
+
+                // V2 extension hook: renders nothing in V1 when no extension slot is available.
+                if !availableExtensionSlots.isEmpty {
+                    MetricExtensionSectionView(slots: availableExtensionSlots)
+                }
+            }
+            .padding(20)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if abs(newWidth - containerWidth) > 4 {
+                containerWidth = newWidth
+            }
+        }
+        .onAppear {
+            store.syncDetailVisibility()
+        }
+        .onChange(of: runtime.id) { _, _ in
+            store.syncDetailVisibility()
+        }
+        .onDisappear {
+            store.syncDetailVisibility()
+        }
+    }
+
+    @ViewBuilder
+    private func dashboardContent(for snapshot: MetricSnapshot) -> some View {
+        let window = historyWindow
+        let refDate = referenceDate
+        let range = selectedTimeRange
+
+        CpuModuleView(
+            cpu: snapshot.cpu,
+            staticInfo: runtime.staticInfo,
+            history: window,
+            timeRange: range,
+            referenceDate: refDate
+        )
+
+        if isTwoColumnLayout {
+            HStack(alignment: .top, spacing: 16) {
+                MemoryModuleView(
+                    memory: snapshot.memory,
+                    history: window,
+                    timeRange: range,
+                    referenceDate: refDate
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+
+                NetworkModuleView(
+                    serverID: runtime.id,
+                    network: snapshot.network,
+                    history: window,
+                    timeRange: range,
+                    speedUnit: store.settings.speedUnit,
+                    defaultShowVirtual: store.settings.showVirtualNetworkInterfaces,
+                    referenceDate: refDate
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+        } else {
+            MemoryModuleView(
+                memory: snapshot.memory,
+                history: window,
+                timeRange: range,
+                referenceDate: refDate
+            )
+
+            NetworkModuleView(
+                serverID: runtime.id,
+                network: snapshot.network,
+                history: window,
+                timeRange: range,
+                speedUnit: store.settings.speedUnit,
+                defaultShowVirtual: store.settings.showVirtualNetworkInterfaces,
+                referenceDate: refDate
+            )
+        }
+
+        DiskModuleView(
+            mounts: snapshot.diskMounts,
+            diskIO: snapshot.diskIO,
+            history: window,
+            timeRange: range,
+            defaultShowAllMounts: store.settings.showAllDiskMounts,
+            referenceDate: refDate,
+            isWideLayout: containerWidth >= 820
+        )
+
+        ProcessThreadModuleView(
+            summary: snapshot.processSummary,
+            processes: snapshot.topProcesses
+        )
+    }
+
+    private var emptySnapshotPlaceholder: some View {
+        DetailCardContainer {
+            VStack(spacing: 12) {
+                switch runtime.connectionState {
+                case .connecting:
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text("正在采集远程主机首帧监控数据…")
+                        .font(.headline)
+                    Text("通过 SSH 连接至 \(runtime.config.displayAddress)，无需在服务器安装 Agent。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                case .reconnecting(let attempt, let nextRetrySeconds, let lastError):
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.orange)
+                    Text("暂无可用监控快照（第 \(attempt) 次重连，\(nextRetrySeconds) 秒后重试）")
+                        .font(.headline)
+                        .monospacedDigit()
+                    if !lastError.isEmpty {
+                        Text(lastError)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 520)
+                    }
+                    Button {
+                        store.reconnectServer(id: runtime.id)
+                    } label: {
+                        Label("立即重连", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+
+                case .awaitingHostKey(let challenge):
+                    Image(systemName: "key.viewfinder")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.yellow)
+                    Text("等待验证远程主机指纹")
+                        .font(.headline)
+                    Text("主机 \(challenge.host):\(challenge.port) 尚未记录在 ~/.ssh/known_hosts 中，请确认指纹后继续采集。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 520)
+                    Button {
+                        store.pendingHostKeyChallenge = challenge
+                    } label: {
+                        Label("验证指纹", systemImage: "checkmark.shield")
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                case .failed(let message):
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.red)
+                    Text("无法获取监控数据")
+                        .font(.headline)
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 520)
+                    Button {
+                        store.reconnectServer(id: runtime.id)
+                    } label: {
+                        Label("立即重连", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                case .disconnected:
+                    Image(systemName: "bolt.slash")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                    Text("当前未连接此服务器")
+                        .font(.headline)
+                    Text("点击下方按钮建立 SSH 监控流以查看实时 CPU、内存、网络、磁盘及进程数据。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        store.connectServer(id: runtime.id)
+                    } label: {
+                        Label("立即连接", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                case .connected:
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text("已连接，正在等待首帧指标数据…")
+                        .font(.headline)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 44)
+        }
+    }
+}
+
+// MARK: - Connection Status Banner
+
+private struct ConnectionStatusBanner: View {
+    let runtime: ServerRuntimeState
+    let store: MonitorStore
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            leadingIcon
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(bannerTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+
+                if let subtitle = bannerSubtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if runtime.latestSnapshot != nil {
+                Text("下方保留最近一次快照")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+
+            actionButton
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(bannerTint.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(bannerTint.opacity(0.32), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var leadingIcon: some View {
+        switch runtime.connectionState {
+        case .connecting:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 20, height: 20)
+        case .reconnecting:
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .font(.title3)
+                .foregroundStyle(.orange)
+        case .awaitingHostKey:
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.title3)
+                .foregroundStyle(.yellow)
+        case .failed:
+            Image(systemName: "xmark.octagon.fill")
+                .font(.title3)
+                .foregroundStyle(.red)
+        case .disconnected:
+            Image(systemName: "pause.circle.fill")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+        case .connected:
+            EmptyView()
+        }
+    }
+
+    private var bannerTint: Color {
+        switch runtime.connectionState {
+        case .connecting, .reconnecting:
+            return .orange
+        case .awaitingHostKey:
+            return .yellow
+        case .failed:
+            return .red
+        case .disconnected:
+            return .secondary
+        case .connected:
+            return .green
+        }
+    }
+
+    private var bannerTitle: String {
+        switch runtime.connectionState {
+        case .connecting:
+            return "正在连接 \(runtime.config.displayAddress)…"
+        case .reconnecting(let attempt, let nextRetrySeconds, _):
+            return "连接已断开，正在尝试第 \(attempt) 次重连（\(nextRetrySeconds) 秒后重试）"
+        case .awaitingHostKey(let challenge):
+            return "需要验证主机密钥：\(challenge.host):\(challenge.port)（\(challenge.keyType)）"
+        case .failed:
+            return "SSH 连接失败"
+        case .disconnected:
+            return "监控会话已断开"
+        case .connected:
+            return "已连接"
+        }
+    }
+
+    private var bannerSubtitle: String? {
+        switch runtime.connectionState {
+        case .reconnecting(_, _, let lastError):
+            return lastError
+        case .awaitingHostKey(let challenge):
+            return "SHA-256 指纹：\(challenge.fingerprintSHA256)"
+        case .failed(let message):
+            return message
+        case .disconnected:
+            return "已停止从此主机拉取实时指标，可随时重新建立连接。"
+        case .connecting, .connected:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var actionButton: some View {
+        switch runtime.connectionState {
+        case .awaitingHostKey(let challenge):
+            Button {
+                store.pendingHostKeyChallenge = challenge
+            } label: {
+                Label("验证指纹", systemImage: "checkmark.shield")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.small)
+
+        case .disconnected:
+            Button {
+                store.connectServer(id: runtime.id)
+            } label: {
+                Label("立即连接", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+        case .reconnecting, .failed, .connecting:
+            Button {
+                store.reconnectServer(id: runtime.id)
+            } label: {
+                Label("立即重连", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+        case .connected:
+            EmptyView()
+        }
+    }
+}
+
+// MARK: - V2 Extension Hook
+
+private struct MetricExtensionSectionView: View {
+    let slots: [MetricExtensionSlot]
+
+    var body: some View {
+        ForEach(slots) { slot in
+            switch slot.kind {
+            case .gpu:
+                DetailCardContainer {
+                    DetailSectionHeader(title: slot.displayTitle, systemImage: "cpu.fill")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Shared Detail Dashboard Components
+
+struct DetailCardContainer<Content: View>: View {
+    private let padding: CGFloat
+    private let content: Content
+
+    init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+        self.padding = padding
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(nsColor: .controlBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
+            )
+    }
+}
+
+struct DetailSectionHeader<Trailing: View>: View {
+    let title: String
+    let systemImage: String
+    private let trailing: Trailing
+
+    init(
+        title: String,
+        systemImage: String,
+        @ViewBuilder trailing: () -> Trailing = { EmptyView() }
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Label {
+                Text(title)
+                    .font(.headline)
+            } icon: {
+                Image(systemName: systemImage)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+    }
+}
+
+struct DetailLegendDot: View {
+    let color: Color
+    let label: String
+    let value: String?
+
+    init(color: Color, label: String, value: String? = nil) {
+        self.color = color
+        self.label = label
+        self.value = value
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let value {
+                Text(value)
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.045), in: Capsule())
+    }
+}
+
+struct DetailChartEmptyPlaceholder: View {
+    let message: String
+
+    init(message: String = "正在积累趋势数据…") {
+        self.message = message
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "chart.xyaxis.line")
+                .font(.title3)
+                .foregroundStyle(.tertiary)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+enum DetailDashboardHelpers {
+    /// Finds the `TimeSeriesPoint` closest to `target` using binary search on monotonic timestamps.
+    static func nearestPoint(in points: [TimeSeriesPoint], to target: Date?) -> TimeSeriesPoint? {
+        guard let target, !points.isEmpty else { return nil }
+        var low = 0
+        var high = points.count - 1
+        while low < high {
+            let mid = low + (high - low) / 2
+            if points[mid].timestamp < target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 { return points[0] }
+        let current = points[low]
+        let previous = points[low - 1]
+        let diffCurrent = abs(current.timestamp.timeIntervalSince(target))
+        let diffPrevious = abs(previous.timestamp.timeIntervalSince(target))
+        return diffPrevious <= diffCurrent ? previous : current
+    }
+
+    static func chartXDomain(referenceDate: Date, range: ChartTimeRange) -> ClosedRange<Date> {
+        let start = referenceDate.addingTimeInterval(-range.seconds)
+        return start...referenceDate
+    }
+
+    static func formatChartTime(_ date: Date, range: ChartTimeRange) -> String {
+        switch range {
+        case .oneMinute:
+            return formatLocalClock(date, includeSeconds: true)
+        case .fiveMinutes, .fifteenMinutes:
+            return formatLocalClock(date, includeSeconds: false)
+        }
+    }
+
+    static func formatPreciseTime(_ date: Date) -> String {
+        formatLocalClock(date, includeSeconds: true)
+    }
+
+    /// Zero-Locale fast `HH:mm` / `HH:mm:ss` formatter using `localtime_r` into a stack buffer.
+    private static func formatLocalClock(_ date: Date, includeSeconds: Bool) -> String {
+        var t = time_t(date.timeIntervalSince1970)
+        var tmVal = tm()
+        localtime_r(&t, &tmVal)
+        let h = Int(tmVal.tm_hour)
+        let m = Int(tmVal.tm_min)
+        let s = Int(tmVal.tm_sec)
+
+        var buf: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            48 &+ UInt8((h / 10) % 10),
+            48 &+ UInt8(h % 10),
+            58,
+            48 &+ UInt8((m / 10) % 10),
+            48 &+ UInt8(m % 10),
+            58,
+            48 &+ UInt8((s / 10) % 10),
+            48 &+ UInt8(s % 10)
+        )
+        let count = includeSeconds ? 8 : 5
+        return withUnsafeBytes(of: &buf) { raw in
+            String(decoding: raw.prefix(count), as: UTF8.self)
+        }
+    }
+
+    static func statusColor(for state: ServerConnectionState) -> Color {
+        switch state {
+        case .connected:
+            return .green
+        case .connecting, .reconnecting:
+            return .orange
+        case .awaitingHostKey:
+            return .yellow
+        case .failed:
+            return .red
+        case .disconnected:
+            return .secondary
+        }
+    }
+}
+
+#Preview("Debian 8核 · 在线") {
+    let store = MonitorStore(services: .stub)
+    let states = PreviewFixtures.makeDemoRuntimeStates()
+    ServerDetailView(runtime: states[0], store: store)
+        .frame(width: 1100, height: 900)
+}
+
+#Preview("Ubuntu 32核 · 高负载") {
+    let store = MonitorStore(services: .stub)
+    let states = PreviewFixtures.makeDemoRuntimeStates()
+    ServerDetailView(runtime: states[1], store: store)
+        .frame(width: 1100, height: 900)
+}
+
+#Preview("离线重连状态") {
+    let store = MonitorStore(services: .stub)
+    let states = PreviewFixtures.makeDemoRuntimeStates()
+    ServerDetailView(runtime: states[2], store: store)
+        .frame(width: 900, height: 600)
+}

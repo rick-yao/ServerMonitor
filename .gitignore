@@ -1,0 +1,67 @@
+# XcodeGen generated projects & workspaces (regenerate via `xcodegen generate`)
+*.xcodeproj/
+*.xcworkspace/
+
+# Xcode user state, test results & archives
+xcuserdata/
+*.xcuserstate
+*.xcresult
+*.xcarchive
+*.xccheckout
+*.xcscmblueprint
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+timeline.xctimeline
+*.playground
+
+# Build outputs, binaries & profiling artifacts
+build/
+.build/
+DerivedData/
+*.app/
+*.dmg
+*.pkg
+*.ipa
+*.hmap
+*.dSYM/
+*.dSYM.zip
+*.o
+*.a
+*.dylib
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+*.log
+
+# SwiftPM
+.swiftpm/
+Package.resolved
+
+# Local runtime configs & credentials (never commit)
+servers.json
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+known_hosts
+
+# macOS Finder & system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Editors & temporary files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

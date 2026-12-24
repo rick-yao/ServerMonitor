@@ -1,0 +1,629 @@
+import Charts
+import SwiftUI
+
+struct OverviewWallView: View {
+    @Bindable var store: MonitorStore
+
+    @State private var filterStatus: StatusFilter = .all
+    @State private var quickSearchText: String = ""
+    @State private var serverPendingDelete: ServerConfig?
+
+    enum StatusFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case online = "在线"
+        case attention = "离线/重连"
+
+        var id: String { rawValue }
+    }
+
+    init(store: MonitorStore) {
+        self.store = store
+    }
+
+    private var orderedServers: [ServerRuntimeState] {
+        store.groupedServers.flatMap(\.servers)
+    }
+
+    private var filteredServers: [ServerRuntimeState] {
+        let query = quickSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return orderedServers.filter { server in
+            let matchesStatus: Bool = switch filterStatus {
+            case .all:
+                true
+            case .online:
+                server.connectionState.isConnected
+            case .attention:
+                !server.connectionState.isConnected
+            }
+            guard matchesStatus else { return false }
+            guard !query.isEmpty else { return true }
+            return server.config.name.localizedStandardContains(query)
+                || server.config.host.localizedStandardContains(query)
+                || server.config.displayGroup.localizedStandardContains(query)
+                || (server.staticInfo?.hostname.localizedStandardContains(query) ?? false)
+        }
+    }
+
+    private let gridColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 330, maximum: 440), spacing: 16, alignment: .top)
+    ]
+
+    var body: some View {
+        Group {
+            if store.servers.isEmpty {
+                emptyStateView
+            } else {
+                VStack(spacing: 0) {
+                    summaryBar
+                    Divider()
+                    cardGridContent
+                }
+            }
+        }
+        .navigationTitle("全部概览")
+        .alert(
+            "删除服务器",
+            isPresented: Binding(
+                get: { serverPendingDelete != nil },
+                set: { if !$0 { serverPendingDelete = nil } }
+            ),
+            presenting: serverPendingDelete
+        ) { config in
+            Button("取消", role: .cancel) {
+                serverPendingDelete = nil
+            }
+            Button("删除", role: .destructive) {
+                store.deleteServer(id: config.id)
+                serverPendingDelete = nil
+            }
+        } message: { config in
+            Text("确定要删除「\(config.name)」吗？关联的钥匙串密码也将一并移除。")
+        }
+    }
+
+    // MARK: - Empty State
+
+    private var emptyStateView: some View {
+        VStack(spacing: 22) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.thinMaterial)
+                    .frame(width: 84, height: 84)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    }
+                Image(systemName: "server.rack")
+                    .font(.system(size: 36, weight: .medium))
+                    .foregroundStyle(.tint)
+            }
+
+            VStack(spacing: 8) {
+                Text("暂无受监控的服务器")
+                    .font(.title2.weight(.semibold))
+                Text("通过无代理 SSH 连接，实时查看远端 Debian / Ubuntu 服务器的 CPU、内存、网络吞吐、磁盘与线程运行状态。")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 460)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    store.isShowingAddServer = true
+                } label: {
+                    Label("添加服务器", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    store.isShowingSSHImport = true
+                } label: {
+                    Label("从 ~/.ssh/config 导入", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button {
+                    store.setDemoMode(true)
+                } label: {
+                    Label("加载演示数据预览", systemImage: "sparkles")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Top Summary Bar
+
+    private var summaryBar: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 10) {
+                summaryMetricPill(
+                    title: "全部主机",
+                    value: store.servers.count,
+                    dotColor: .accentColor
+                )
+                summaryMetricPill(
+                    title: "在线",
+                    value: store.onlineCount,
+                    dotColor: .green
+                )
+                summaryMetricPill(
+                    title: "离线 / 重连",
+                    value: store.offlineCount + store.reconnectingCount,
+                    dotColor: (store.offlineCount + store.reconnectingCount) > 0 ? .orange : .secondary
+                )
+            }
+
+            Spacer(minLength: 12)
+
+            Picker("状态筛选", selection: $filterStatus) {
+                ForEach(StatusFilter.allCases) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 230)
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                TextField("筛选卡片…", text: $quickSearchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                if !quickSearchText.isEmpty {
+                    Button {
+                        quickSearchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .frame(width: 170)
+            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private func summaryMetricPill(title: String, value: Int, dotColor: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("\(value)")
+                .font(.callout.weight(.semibold).monospacedDigit())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.quaternary.opacity(0.45), in: Capsule())
+    }
+
+    // MARK: - Grid
+
+    @ViewBuilder
+    private var cardGridContent: some View {
+        if filteredServers.isEmpty {
+            ContentUnavailableView {
+                Label("无匹配的服务器", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("当前筛选条件下没有可显示的服务器卡片。")
+            } actions: {
+                Button("重置筛选") {
+                    filterStatus = .all
+                    quickSearchText = ""
+                }
+                .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: gridColumns, spacing: 16) {
+                    ForEach(filteredServers) { server in
+                        ServerOverviewCard(
+                            server: server,
+                            settings: store.settings,
+                            onSelect: {
+                                store.selectSidebarItem(.server(server.id))
+                            },
+                            onRetry: {
+                                store.reconnectServer(id: server.id)
+                            },
+                            onVerifyHostKey: { challenge in
+                                store.pendingHostKeyChallenge = challenge
+                            }
+                        )
+                        .contextMenu {
+                            Button {
+                                store.reconnectServer(id: server.id)
+                            } label: {
+                                Label("立即重连", systemImage: "arrow.clockwise")
+                            }
+                            Button {
+                                store.disconnectServer(id: server.id)
+                            } label: {
+                                Label("断开连接", systemImage: "bolt.slash")
+                            }
+                            .disabled(server.connectionState == .disconnected)
+                            Divider()
+                            Button {
+                                store.editingServer = server.config
+                            } label: {
+                                Label("编辑服务器…", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                serverPendingDelete = server.config
+                            } label: {
+                                Label("删除服务器", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+        }
+    }
+}
+
+// MARK: - Server Overview Card
+
+private struct ServerOverviewCard: View {
+    let server: ServerRuntimeState
+    let settings: AppSettings
+    let onSelect: () -> Void
+    let onRetry: () -> Void
+    let onVerifyHostKey: (HostKeyChallenge) -> Void
+
+    @State private var isHovering: Bool = false
+
+    private var isLive: Bool {
+        server.connectionState.isConnected && server.latestSnapshot != nil
+    }
+
+    private var sparklinePoints: [TimeSeriesPoint] {
+        server.history.suffix(48)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            headerSection
+            metricsSection
+            if !server.connectionState.isConnected {
+                offlineStatusBanner
+            }
+            footerSection
+        }
+        .padding(16)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.regularMaterial)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    isHovering ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                    lineWidth: isHovering ? 1.25 : 0.75
+                )
+        }
+        .shadow(color: .black.opacity(isHovering ? 0.08 : 0.03), radius: isHovering ? 10 : 4, y: 2)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) {
+                isHovering = hovering
+            }
+        }
+        .onTapGesture {
+            onSelect()
+        }
+    }
+
+    // MARK: - Card Header
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 8) {
+                ConnectionStatusDot(state: server.connectionState, size: 8)
+
+                Text(server.config.name)
+                    .font(.headline)
+                    .lineLimit(1)
+
+                Text(server.config.displayGroup)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(.quaternary.opacity(0.75), in: Capsule())
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                statusBadge
+            }
+
+            HStack(spacing: 6) {
+                Text(subtitleText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 8)
+
+                if let snapshot = server.latestSnapshot {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock")
+                            .font(.caption2)
+                        Text(MetricFormatters.formatUptime(snapshot.uptimeSeconds))
+                            .monospacedDigit()
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private var subtitleText: String {
+        if let os = server.staticInfo?.osDisplayString, !os.isEmpty {
+            return "\(os) · \(server.config.displayAddress)"
+        }
+        return server.config.displayAddress
+    }
+
+    private var statusBadge: some View {
+        Text(server.connectionState.shortBadgeLabel)
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(server.connectionState.indicatorColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(server.connectionState.indicatorColor.opacity(0.14), in: Capsule())
+    }
+
+    // MARK: - Metrics Body
+
+    private var metricsSection: some View {
+        VStack(spacing: 12) {
+            // CPU + Sparkline
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("CPU")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let snapshot = server.latestSnapshot {
+                        Text(MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 1))
+                            .font(.title2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(usageTint(for: snapshot.cpu.totalPercent))
+                    } else {
+                        Text("--")
+                            .font(.title2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 82, alignment: .leading)
+
+                cpuSparkline
+                    .frame(height: 38)
+            }
+
+            // Memory Bar
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("内存")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let snapshot = server.latestSnapshot {
+                        Text(
+                            "\(MetricFormatters.formatBytes(snapshot.memory.usedBytes)) / \(MetricFormatters.formatBytes(snapshot.memory.totalBytes)) (\(MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0)))"
+                        )
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.primary)
+                    } else {
+                        Text("-- / --")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                let pct = (server.latestSnapshot?.memory.usedPercent ?? 0) / 100.0
+                let clamped = min(1.0, max(0.0, pct))
+                let fillColor = usageTint(for: server.latestSnapshot?.memory.usedPercent ?? 0)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                    if clamped > 0 {
+                        Capsule()
+                            .fill(fillColor.gradient)
+                            .scaleEffect(x: max(0.02, clamped), y: 1, anchor: .leading)
+                    }
+                }
+                .clipShape(Capsule())
+                .frame(height: 6)
+            }
+        }
+        .opacity(isLive ? 1.0 : 0.48)
+    }
+
+    @ViewBuilder
+    private var cpuSparkline: some View {
+        if sparklinePoints.count >= 2 {
+            let lineColor = usageTint(for: server.latestSnapshot?.cpu.totalPercent ?? 0)
+            Chart(sparklinePoints) { point in
+                AreaMark(
+                    x: .value("时间", point.timestamp),
+                    y: .value("CPU", point.cpuTotal)
+                )
+                .interpolationMethod(.catmullRom)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [lineColor.opacity(0.28), lineColor.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                LineMark(
+                    x: .value("时间", point.timestamp),
+                    y: .value("CPU", point.cpuTotal)
+                )
+                .interpolationMethod(.catmullRom)
+                .lineStyle(StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+                .foregroundStyle(lineColor)
+            }
+            .chartYScale(domain: 0...100)
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .chartLegend(.hidden)
+            .transaction { $0.animation = nil }
+            .allowsHitTesting(false)
+        } else {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+                .overlay {
+                    Text(server.connectionState.isConnected ? "等待采样趋势…" : "暂无趋势数据")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+        }
+    }
+
+    // MARK: - Offline / Error Banner
+
+    private var offlineStatusBanner: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: bannerIcon)
+                .font(.caption)
+                .foregroundStyle(server.connectionState.indicatorColor)
+
+            Text(bannerMessage)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if case .awaitingHostKey(let challenge) = server.connectionState {
+                Button("验证密钥") {
+                    onVerifyHostKey(challenge)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Button("重试") {
+                    onRetry()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(server.connectionState.indicatorColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var bannerIcon: String {
+        switch server.connectionState {
+        case .awaitingHostKey:
+            return "lock.shield"
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        case .connecting, .reconnecting:
+            return "arrow.triangle.2.circlepath"
+        case .disconnected, .connected:
+            return "bolt.slash"
+        }
+    }
+
+    private var bannerMessage: String {
+        if let error = server.connectionState.errorDetail, !error.isEmpty {
+            return error
+        }
+        return server.connectionState.statusLabel
+    }
+
+    // MARK: - Footer Strip
+
+    private var footerSection: some View {
+        HStack(spacing: 12) {
+            if let snapshot = server.latestSnapshot {
+                let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+                let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+
+                HStack(spacing: 8) {
+                    Label(
+                        MetricFormatters.formatSpeed(rx, unit: settings.speedUnit),
+                        systemImage: "arrow.down"
+                    )
+                    .foregroundStyle(.blue)
+
+                    Label(
+                        MetricFormatters.formatSpeed(tx, unit: settings.speedUnit),
+                        systemImage: "arrow.up"
+                    )
+                    .foregroundStyle(.green)
+                }
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    Image(systemName: "cpu")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+            } else {
+                Text("↓ --  ↑ --")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Text("线程 --")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .opacity(isLive ? 1.0 : 0.6)
+        .padding(.top, 2)
+    }
+
+    private func usageTint(for percent: Double) -> Color {
+        switch percent {
+        case 85...:
+            return .red
+        case 65..<85:
+            return .orange
+        default:
+            return .accentColor
+        }
+    }
+}
+
+#Preview("概览卡片墙") {
+    let settings = AppSettings(defaults: UserDefaults(suiteName: "preview.overview")!, launchArguments: ["--demo"])
+    let store = MonitorStore(services: .stub, settings: settings)
+    store.bootstrap()
+    return OverviewWallView(store: store)
+        .frame(width: 960, height: 680)
+}

@@ -1,0 +1,229 @@
+import Foundation
+import Testing
+@testable import ServerMonitor
+
+@Suite("RingBuffer Tests")
+struct RingBufferTests {
+    @Test("Appends within capacity preserve insertion order")
+    func appendsWithinCapacity() {
+        var buffer = RingBuffer<Int>(capacity: 4)
+        #expect(buffer.isEmpty)
+        #expect(!buffer.isFull)
+        #expect(buffer.count == 0)
+
+        buffer.append(10)
+        buffer.append(20)
+        buffer.append(30)
+
+        #expect(buffer.count == 3)
+        #expect(buffer.first == 10)
+        #expect(buffer.last == 30)
+        #expect(buffer.elements == [10, 20, 30])
+        #expect(buffer[0] == 10)
+        #expect(buffer[2] == 30)
+    }
+
+    @Test("Overwrites oldest items when exceeding fixed capacity")
+    func overwritesOldestOnWrapAround() {
+        var buffer = RingBuffer<Int>(capacity: 3)
+        buffer.append(contentsOf: [1, 2, 3, 4, 5])
+
+        #expect(buffer.isFull)
+        #expect(buffer.count == 3)
+        #expect(buffer.first == 3)
+        #expect(buffer.last == 5)
+        #expect(buffer.elements == [3, 4, 5])
+        #expect(buffer[0] == 3)
+        #expect(buffer[1] == 4)
+        #expect(buffer[2] == 5)
+    }
+
+    @Test("removeAll resets count and clears storage while preserving capacity")
+    func removeAllClearsBuffer() {
+        var buffer = RingBuffer<String>(capacity: 5)
+        buffer.append(contentsOf: ["a", "b", "c"])
+        buffer.removeAll()
+
+        #expect(buffer.isEmpty)
+        #expect(buffer.count == 0)
+        #expect(buffer.capacity == 5)
+        #expect(buffer.elements.isEmpty)
+        #expect(buffer.first == nil)
+        #expect(buffer.last == nil)
+    }
+
+    @Test("TimeSeriesPoint suffix filters accurately by time window")
+    func timeWindowSuffix() {
+        let now = Date(timeIntervalSince1970: 1_700_000_900)
+        let buffer = PreviewFixtures.makeHistory(
+            endingAt: now,
+            count: 450,
+            intervalSeconds: 2,
+            builder: PreviewFixtures.makeDebianSnapshot
+        )
+
+        #expect(buffer.count == 450)
+
+        let last1m = buffer.suffix(within: 60, relativeTo: now)
+        // 0s, 2s, ..., 60s inclusive => 31 samples
+        #expect(last1m.count == 31)
+        #expect(last1m.first!.timestamp >= now.addingTimeInterval(-60))
+        #expect(last1m.last!.timestamp == now)
+
+        let last5m = buffer.suffix(for: .fiveMinutes, relativeTo: now)
+        #expect(last5m.count == 151)
+
+        let last15m = buffer.suffix(for: .fifteenMinutes, relativeTo: now)
+        #expect(last15m.count == 450)
+    }
+}
+
+@Suite("Formatters Tests")
+struct FormattersTests {
+    @Test("Formats byte sizes using base-1024 units")
+    func formatsBytes() {
+        #expect(formatBytes(UInt64(0)) == "0 B")
+        #expect(formatBytes(UInt64(512)) == "512 B")
+        #expect(formatBytes(UInt64(1024)) == "1.00 KB")
+        #expect(formatBytes(UInt64(15 * 1024 * 1024)) == "15.0 MB")
+        #expect(formatBytes(UInt64(16) * 1024 * 1024 * 1024) == "16.0 GB")
+    }
+
+    @Test("Formats network speeds in bytes/sec and bits/sec")
+    func formatsSpeeds() {
+        #expect(formatSpeed(0, unit: .bytesPerSec) == "0 B/s")
+        #expect(formatSpeed(0, unit: .bitsPerSec) == "0 bps")
+        #expect(formatSpeed(1024 * 1024 * 2.5, unit: .bytesPerSec) == "2.5 MB/s")
+        #expect(formatSpeed(125_000, unit: .bitsPerSec) == "1.0 Mbps")
+    }
+
+    @Test("Formats percentages, uptime, latency, and counts")
+    func formatsOtherMetrics() {
+        #expect(formatPercent(42.34) == "42.3%")
+        #expect(formatUptime(45) == "< 1 分钟")
+        #expect(formatUptime(3600 * 3 + 60 * 12) == "3 小时 12 分")
+        #expect(formatUptime(86400 * 14 + 3600 * 6 + 60 * 23) == "14 天 6 小时 23 分")
+        #expect(formatLatency(nil) == "--")
+        #expect(formatLatency(4.26) == "4.3 ms")
+        #expect(formatLatency(28.4) == "28 ms")
+        #expect(formatCount(1248) == "1,248")
+    }
+}
+
+@Suite("MonitorStore Demo & Lifecycle Tests")
+struct MonitorStoreTests {
+    @Test("Parses --demo-select launch argument")
+    @MainActor
+    func parsesDemoSelectArg() {
+        #expect(MonitorStore.parseDemoSelectIndex(from: ["ServerMonitor", "--demo"]) == nil)
+        #expect(MonitorStore.parseDemoSelectIndex(from: ["ServerMonitor", "--demo", "--demo-select=0"]) == 0)
+        #expect(MonitorStore.parseDemoSelectIndex(from: ["ServerMonitor", "--demo-select=1"]) == 1)
+        #expect(MonitorStore.parseDemoSelectIndex(from: ["ServerMonitor", "--demo-select=-1"]) == nil)
+        #expect(MonitorStore.parseDemoSelectIndex(from: ["ServerMonitor", "--demo-select=abc"]) == nil)
+    }
+
+    @Test("Demo mode bootstrap populates fixtures, selects target server, and never writes to configStore")
+    @MainActor
+    func demoBootstrapIsIsolatedFromDiskStore() throws {
+        let suiteName = "test.servermonitor.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let persistedConfig = ServerConfig(name: "Real Prod", host: "10.0.0.1")
+        let configStore = StubServerConfigStore(initialServers: [persistedConfig])
+        let services = MonitorServices(
+            configStore: configStore,
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory()
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor", "--demo", "--demo-select=1"])
+        let store = MonitorStore(services: services, settings: settings, initialDemoSelectIndex: 1)
+
+        store.bootstrap()
+        defer { store.disconnectAll() }
+
+        #expect(store.servers.count == 3)
+        #expect(store.selectedSidebarItem == .server(PreviewFixtures.ubuntuServerID))
+        #expect(store.selectedServer?.isVisibleInDetail == true)
+        #expect(try configStore.loadServers() == [persistedConfig])
+    }
+
+    @Test("terminateAllSessionsImmediately calls terminateImmediately synchronously on active sessions")
+    @MainActor
+    func terminatesSessionsSynchronously() {
+        final class SpySession: SSHMonitoringSession, @unchecked Sendable {
+            let serverId: UUID
+            let events: AsyncStream<SSHSessionEvent>
+            private let continuation: AsyncStream<SSHSessionEvent>.Continuation
+            private let lock = NSLock()
+            private var terminated = false
+
+            var didTerminateImmediately: Bool {
+                lock.withLock { terminated }
+            }
+
+            init(serverId: UUID) {
+                self.serverId = serverId
+                var captured: AsyncStream<SSHSessionEvent>.Continuation!
+                self.events = AsyncStream { captured = $0 }
+                self.continuation = captured
+            }
+
+            func start() async {}
+            func stop() async { continuation.finish() }
+            func terminateImmediately() {
+                lock.withLock { terminated = true }
+                continuation.finish()
+            }
+            func updateInterval(_ interval: RefreshInterval) async {}
+            func setProcessCollectionEnabled(_ enabled: Bool) async {}
+            func pause() async {}
+            func resume() async {}
+        }
+
+        final class SpyFactory: SSHSessionFactory, @unchecked Sendable {
+            private let lock = NSLock()
+            private var created: [SpySession] = []
+
+            var sessions: [SpySession] { lock.withLock { created } }
+
+            func makeSession(
+                for config: ServerConfig,
+                initialInterval: RefreshInterval,
+                includeProcesses: Bool
+            ) -> any SSHMonitoringSession {
+                let session = SpySession(serverId: config.id)
+                lock.withLock { created.append(session) }
+                return session
+            }
+        }
+
+        let suiteName = "test.servermonitor.term.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let factory = SpyFactory()
+        let config = ServerConfig(name: "Node 1", host: "10.0.0.2")
+        let services = MonitorServices(
+            configStore: StubServerConfigStore(initialServers: [config]),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: factory
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        let store = MonitorStore(services: services, settings: settings)
+        store.bootstrap()
+
+        #expect(factory.sessions.count == 1)
+        #expect(factory.sessions[0].didTerminateImmediately == false)
+
+        store.terminateAllSessionsImmediately()
+
+        // Must already be true synchronously without awaiting any Task.
+        #expect(factory.sessions[0].didTerminateImmediately == true)
+        #expect(store.servers[0].connectionState == .disconnected)
+    }
+}

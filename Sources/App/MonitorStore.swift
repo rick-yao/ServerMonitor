@@ -1,0 +1,689 @@
+import Foundation
+import Observation
+
+/// Sidebar navigation selection in the main `NavigationSplitView`.
+enum SidebarSelection: Hashable, Sendable {
+    case overview
+    case server(UUID)
+}
+
+extension MonitorServices {
+    /// Production service graph wired with real SSH transport, Keychain, `~/.ssh/config` parser,
+    /// host-key verifier, remote Debian/Ubuntu collector script, and stateful metrics parser.
+    static func live(
+        includeVirtualNetwork: @escaping @Sendable () -> Bool = {
+            UserDefaults.standard.bool(forKey: "sm.showVirtualNetworkInterfaces")
+        }
+    ) -> MonitorServices {
+        let keychainService = KeychainService()
+        let hostKeyVerifier = HostKeyVerifier()
+        let scriptProvider = RemoteCollectorScriptProvider()
+        let sessionFactory = SSHMonitorSessionFactory(
+            scriptProvider: scriptProvider,
+            parserFactory: { LinuxMetricsParser() },
+            keychainStore: keychainService,
+            hostKeyVerifier: hostKeyVerifier,
+            includeVirtualNetwork: includeVirtualNetwork
+        )
+        return MonitorServices(
+            configStore: ServerConfigStore(),
+            keychainStore: keychainService,
+            sshConfigImporter: SSHConfigParser(),
+            hostKeyVerifier: hostKeyVerifier,
+            sessionFactory: sessionFactory
+        )
+    }
+}
+
+/// Central `@MainActor` observable application store coordinating server state,
+/// SSH monitoring sessions, persistence, host-key approval, and demo mode.
+@Observable
+@MainActor
+final class MonitorStore {
+    // MARK: - Observable State
+
+    var servers: [ServerRuntimeState] = []
+    var selectedSidebarItem: SidebarSelection = .overview
+    var settings: AppSettings
+    var pendingHostKeyChallenge: HostKeyChallenge?
+    var isShowingAddServer: Bool = false
+    var editingServer: ServerConfig?
+    var isShowingSSHImport: Bool = false
+    var discoveredSSHHosts: [SSHConfigHostEntry] = []
+    var lastErrorMessage: String?
+
+    // MARK: - Private Runtime State
+
+    @ObservationIgnored private var services: MonitorServices
+    @ObservationIgnored private var serverByID: [UUID: ServerRuntimeState] = [:]
+    @ObservationIgnored private var activeSessions: [UUID: any SSHMonitoringSession] = [:]
+    @ObservationIgnored private var sessionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var demoTickTask: Task<Void, Never>?
+    @ObservationIgnored private var demoTickCount: Int = 450
+    @ObservationIgnored private var hasBootstrapped: Bool = false
+    @ObservationIgnored private let initialDemoSelectIndex: Int?
+    @ObservationIgnored private var isMainWindowVisible: Bool = true
+    @ObservationIgnored private var isSystemSleeping: Bool = false
+
+    init(
+        services: MonitorServices = .stub,
+        settings: AppSettings = AppSettings(),
+        initialDemoSelectIndex: Int? = nil
+    ) {
+        self.services = services
+        self.settings = settings
+        self.initialDemoSelectIndex = initialDemoSelectIndex
+    }
+
+    /// Extracts an optional `--demo-select=<index>` integer from process launch arguments.
+    static func parseDemoSelectIndex(from arguments: [String]) -> Int? {
+        for arg in arguments {
+            if arg.hasPrefix("--demo-select=") {
+                let value = String(arg.dropFirst("--demo-select=".count))
+                if let index = Int(value), index >= 0 {
+                    return index
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Derived Properties
+
+    var selectedServer: ServerRuntimeState? {
+        guard case .server(let id) = selectedSidebarItem else { return nil }
+        return serverByID[id] ?? servers.first(where: { $0.id == id })
+    }
+
+    /// Servers partitioned by `displayGroup` preserving sort order.
+    var groupedServers: [(group: String, servers: [ServerRuntimeState])] {
+        let sorted = servers.sorted { lhs, rhs in
+            if lhs.config.sortOrder != rhs.config.sortOrder {
+                return lhs.config.sortOrder < rhs.config.sortOrder
+            }
+            return lhs.config.name.localizedStandardCompare(rhs.config.name) == .orderedAscending
+        }
+        var order: [String] = []
+        var map: [String: [ServerRuntimeState]] = [:]
+        for server in sorted {
+            let key = server.config.displayGroup
+            if map[key] == nil {
+                order.append(key)
+                map[key] = []
+            }
+            map[key, default: []].append(server)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    var onlineCount: Int {
+        servers.filter { $0.connectionState.isConnected }.count
+    }
+
+    var reconnectingCount: Int {
+        servers.filter { $0.connectionState.isConnectingOrReconnecting }.count
+    }
+
+    var offlineCount: Int {
+        servers.count - onlineCount - reconnectingCount
+    }
+
+    var pinnedMenuBarServer: ServerRuntimeState? {
+        if let pinnedID = settings.pinnedMenuBarServerID,
+           let matched = servers.first(where: { $0.id == pinnedID }) {
+            return matched
+        }
+        return servers.first(where: { $0.connectionState.isConnected }) ?? servers.first
+    }
+
+    /// Compact string displayed next to the macOS menu bar icon when pinned metric is enabled.
+    var menuBarStatusText: String {
+        guard settings.pinnedMenuBarMetric != .iconOnly,
+              let server = pinnedMenuBarServer,
+              let snapshot = server.latestSnapshot else {
+            return ""
+        }
+        switch settings.pinnedMenuBarMetric {
+        case .iconOnly:
+            return ""
+        case .cpu:
+            return MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 0)
+        case .network:
+            let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+            let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+            let rxText = MetricFormatters.formatSpeed(rx, unit: settings.speedUnit)
+            let txText = MetricFormatters.formatSpeed(tx, unit: settings.speedUnit)
+            return "↓\(rxText) ↑\(txText)"
+        }
+    }
+
+    // MARK: - Lifecycle & Service Injection
+
+    /// Allows replacing backend services before bootstrap.
+    func configureServices(_ services: MonitorServices) {
+        self.services = services
+    }
+
+    func bootstrap() {
+        guard !hasBootstrapped else { return }
+        hasBootstrapped = true
+
+        if settings.demoModeEnabled {
+            activateDemoMode(applyInitialSelection: true)
+            return
+        }
+
+        loadPersistedServers()
+        connectAllEnabled()
+    }
+
+    // MARK: - Server CRUD
+
+    func addServer(_ config: ServerConfig, password: String? = nil) {
+        var newConfig = config
+        if newConfig.sortOrder == 0 && !servers.isEmpty {
+            newConfig.sortOrder = (servers.map(\.config.sortOrder).max() ?? -1) + 1
+        }
+
+        if case .password = newConfig.authMethod, let password, !password.isEmpty {
+            do {
+                try services.keychainStore.savePassword(password, for: newConfig.id)
+            } catch {
+                lastErrorMessage = "保存密码到钥匙串失败：\(error.localizedDescription)"
+            }
+        }
+
+        let state = ServerRuntimeState(config: newConfig)
+        servers.append(state)
+        serverByID[state.id] = state
+        persistServersIfNeeded()
+
+        if !settings.demoModeEnabled && newConfig.isEnabled {
+            connectServer(id: newConfig.id)
+        }
+    }
+
+    func updateServer(_ config: ServerConfig, password: String? = nil) {
+        guard let index = servers.firstIndex(where: { $0.id == config.id }) else { return }
+        let oldConfig = servers[index].config
+        servers[index].config = config
+
+        switch config.authMethod {
+        case .password:
+            if let password, !password.isEmpty {
+                do {
+                    try services.keychainStore.savePassword(password, for: config.id)
+                } catch {
+                    lastErrorMessage = "更新钥匙串密码失败：\(error.localizedDescription)"
+                }
+            }
+        case .sshConfig, .keyFile:
+            if case .password = oldConfig.authMethod {
+                try? services.keychainStore.deletePassword(for: config.id)
+            }
+        }
+
+        persistServersIfNeeded()
+
+        if !settings.demoModeEnabled {
+            let connectionChanged =
+                oldConfig.host != config.host ||
+                oldConfig.port != config.port ||
+                oldConfig.username != config.username ||
+                oldConfig.authMethod != config.authMethod ||
+                oldConfig.proxyJump != config.proxyJump ||
+                oldConfig.sshConfigAlias != config.sshConfigAlias ||
+                oldConfig.isEnabled != config.isEnabled
+
+            if connectionChanged {
+                if config.isEnabled {
+                    reconnectServer(id: config.id)
+                } else {
+                    disconnectServer(id: config.id)
+                }
+            }
+        }
+    }
+
+    func deleteServer(id: UUID) {
+        disconnectServer(id: id)
+        servers.removeAll { $0.id == id }
+        serverByID.removeValue(forKey: id)
+        try? services.keychainStore.deletePassword(for: id)
+
+        if case .server(let selectedID) = selectedSidebarItem, selectedID == id {
+            selectedSidebarItem = .overview
+        }
+        if settings.pinnedMenuBarServerID == id {
+            settings.pinnedMenuBarServerID = nil
+        }
+        if pendingHostKeyChallenge?.serverId == id {
+            pendingHostKeyChallenge = nil
+        }
+
+        persistServersIfNeeded()
+    }
+
+    func loadPassword(for serverId: UUID) -> String? {
+        try? services.keychainStore.loadPassword(for: serverId)
+    }
+
+    // MARK: - SSH Config Import
+
+    func discoverSSHConfigHosts() {
+        if settings.demoModeEnabled {
+            discoveredSSHHosts = PreviewFixtures.sampleSSHConfigEntries
+            return
+        }
+        do {
+            discoveredSSHHosts = try services.sshConfigImporter.discoverHosts()
+        } catch {
+            lastErrorMessage = "读取 ~/.ssh/config 失败：\(error.localizedDescription)"
+            discoveredSSHHosts = []
+        }
+    }
+
+    func importSSHHosts(_ entries: [SSHConfigHostEntry], group: String = "SSH 导入") {
+        var nextSortOrder = (servers.map(\.config.sortOrder).max() ?? -1) + 1
+        let existingTargets = Set(servers.map { "\($0.config.effectiveSSHTarget):\($0.config.port)" })
+
+        for entry in entries {
+            let candidate = entry.toServerConfig(group: group, sortOrder: nextSortOrder)
+            let key = "\(candidate.effectiveSSHTarget):\(candidate.port)"
+            guard !existingTargets.contains(key) else { continue }
+            addServer(candidate)
+            nextSortOrder += 1
+        }
+    }
+
+    // MARK: - Selection & Detail Visibility
+
+    func selectSidebarItem(_ selection: SidebarSelection) {
+        selectedSidebarItem = selection
+        syncDetailVisibility()
+    }
+
+    func syncDetailVisibility() {
+        let activeDetailID: UUID? = if isMainWindowVisible, case .server(let id) = selectedSidebarItem {
+            id
+        } else {
+            nil
+        }
+        for server in servers {
+            let visible = (server.id == activeDetailID)
+            if server.isVisibleInDetail != visible {
+                server.isVisibleInDetail = visible
+                if let session = activeSessions[server.id] {
+                    Task {
+                        await session.setProcessCollectionEnabled(visible)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Connection Management
+
+    func connectServer(id: UUID) {
+        guard !settings.demoModeEnabled else {
+            if let server = servers.first(where: { $0.id == id }) {
+                server.connectionState = .connected
+                if server.latestSnapshot == nil {
+                    let now = Date()
+                    let snapshot = PreviewFixtures.makeDebianSnapshot(at: now, tick: demoTickCount)
+                    server.applySnapshot(
+                        snapshot,
+                        point: snapshot.toTimeSeriesPoint(includeVirtualNetwork: settings.showVirtualNetworkInterfaces)
+                    )
+                }
+            }
+            return
+        }
+        guard let server = servers.first(where: { $0.id == id }) else { return }
+
+        stopSession(for: id)
+        server.connectionState = .connecting
+
+        let session = services.sessionFactory.makeSession(
+            for: server.config,
+            initialInterval: settings.refreshInterval,
+            includeProcesses: server.isVisibleInDetail
+        )
+        activeSessions[id] = session
+
+        let task = Task { [weak self] in
+            let eventTask = Task {
+                for await event in session.events {
+                    guard !Task.isCancelled else { break }
+                    await MainActor.run {
+                        self?.handleSessionEvent(event, for: id)
+                    }
+                }
+            }
+            await session.start()
+            await eventTask.value
+        }
+        sessionTasks[id] = task
+    }
+
+    func disconnectServer(id: UUID) {
+        stopSession(for: id)
+        if let server = servers.first(where: { $0.id == id }) {
+            server.connectionState = .disconnected
+        }
+    }
+
+    func reconnectServer(id: UUID) {
+        disconnectServer(id: id)
+        connectServer(id: id)
+    }
+
+    func connectAllEnabled() {
+        guard !settings.demoModeEnabled else { return }
+        for server in servers where server.config.isEnabled {
+            connectServer(id: server.id)
+        }
+    }
+
+    func disconnectAll() {
+        stopDemoTicker()
+        for id in Array(activeSessions.keys) {
+            stopSession(for: id)
+        }
+        for server in servers {
+            server.connectionState = .disconnected
+        }
+    }
+
+    /// Synchronously kills all active SSH child processes and releases ephemeral resources
+    /// during `NSApplicationDelegate.applicationWillTerminate` without retaining sessions in a `Task`.
+    func terminateAllSessionsImmediately() {
+        stopDemoTicker()
+        for (_, task) in sessionTasks {
+            task.cancel()
+        }
+        sessionTasks.removeAll()
+        let sessions = Array(activeSessions.values)
+        activeSessions.removeAll()
+        if sessions.count > 1 {
+            DispatchQueue.concurrentPerform(iterations: sessions.count) { index in
+                sessions[index].terminateImmediately()
+            }
+        } else {
+            for session in sessions {
+                session.terminateImmediately()
+            }
+        }
+        for server in servers {
+            server.connectionState = .disconnected
+        }
+    }
+
+    // MARK: - Host Key Verification
+
+    func approveHostKey(_ challenge: HostKeyChallenge) {
+        pendingHostKeyChallenge = nil
+        if settings.demoModeEnabled {
+            if let server = servers.first(where: { $0.id == challenge.serverId }) {
+                server.connectionState = .connected
+            }
+            return
+        }
+
+        let verifier = services.hostKeyVerifier
+        Task { [weak self] in
+            do {
+                try await verifier.trustHostKey(challenge)
+                await MainActor.run {
+                    self?.reconnectServer(id: challenge.serverId)
+                }
+            } catch {
+                await MainActor.run {
+                    self?.lastErrorMessage = "写入 known_hosts 失败：\(error.localizedDescription)"
+                    if let server = self?.servers.first(where: { $0.id == challenge.serverId }) {
+                        server.connectionState = .failed("信任主机密钥失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    func rejectHostKey(_ challenge: HostKeyChallenge) {
+        pendingHostKeyChallenge = nil
+        disconnectServer(id: challenge.serverId)
+        if let server = servers.first(where: { $0.id == challenge.serverId }) {
+            server.connectionState = .failed("已拒绝未知主机密钥（\(challenge.host)）")
+        }
+    }
+
+    // MARK: - Settings, Window Lifecycle & Sleep / Wake Hooks
+
+    func setRefreshInterval(_ interval: RefreshInterval) {
+        settings.refreshInterval = interval
+        for session in activeSessions.values {
+            Task {
+                await session.updateInterval(interval)
+            }
+        }
+        if settings.demoModeEnabled && !isSystemSleeping {
+            restartDemoTicker()
+        }
+    }
+
+    func setDemoMode(_ enabled: Bool) {
+        guard settings.demoModeEnabled != enabled || (enabled && servers.isEmpty) else { return }
+        settings.demoModeEnabled = enabled
+        if enabled {
+            disconnectAll()
+            activateDemoMode(applyInitialSelection: false)
+        } else {
+            stopDemoTicker()
+            servers = []
+            selectedSidebarItem = .overview
+            loadPersistedServers()
+            connectAllEnabled()
+        }
+    }
+
+    func handleSystemWillSleep() {
+        isSystemSleeping = true
+        stopDemoTicker()
+        for session in activeSessions.values {
+            Task {
+                await session.pause()
+            }
+        }
+    }
+
+    func handleSystemDidWake() {
+        isSystemSleeping = false
+        if settings.demoModeEnabled {
+            if isMainWindowVisible || settings.pinnedMenuBarMetric != .iconOnly {
+                restartDemoTicker()
+            }
+            return
+        }
+
+        if isMainWindowVisible {
+            for session in activeSessions.values {
+                Task {
+                    await session.resume()
+                }
+            }
+            syncDetailVisibility()
+        } else if settings.showMenuBarIcon && settings.pinnedMenuBarMetric != .iconOnly,
+                  let pinnedID = pinnedMenuBarServer?.id,
+                  let pinnedSession = activeSessions[pinnedID] {
+            Task {
+                await pinnedSession.setProcessCollectionEnabled(false)
+                await pinnedSession.resume()
+            }
+        }
+    }
+
+    func handleMainWindowDidHide() {
+        isMainWindowVisible = false
+        syncDetailVisibility()
+
+        let keepPinnedAlive = settings.showMenuBarIcon && settings.pinnedMenuBarMetric != .iconOnly
+        if settings.demoModeEnabled {
+            if !keepPinnedAlive {
+                stopDemoTicker()
+            }
+            return
+        }
+
+        let pinnedID = keepPinnedAlive ? pinnedMenuBarServer?.id : nil
+        for (serverID, session) in activeSessions {
+            if serverID == pinnedID {
+                Task {
+                    await session.setProcessCollectionEnabled(false)
+                }
+            } else {
+                Task {
+                    await session.pause()
+                }
+            }
+        }
+    }
+
+    func handleMainWindowDidShow() {
+        isMainWindowVisible = true
+        guard !isSystemSleeping else { return }
+
+        if settings.demoModeEnabled {
+            if demoTickTask == nil {
+                restartDemoTicker()
+            }
+            syncDetailVisibility()
+            return
+        }
+
+        for session in activeSessions.values {
+            Task {
+                await session.resume()
+            }
+        }
+        syncDetailVisibility()
+    }
+
+    // MARK: - Internal Helpers
+
+    private func loadPersistedServers() {
+        do {
+            let configs = try services.configStore.loadServers()
+            servers = configs.map { ServerRuntimeState(config: $0) }
+            rebuildServerIndex()
+        } catch {
+            lastErrorMessage = "加载服务器列表失败：\(error.localizedDescription)"
+            servers = []
+            serverByID.removeAll()
+        }
+    }
+
+    private func rebuildServerIndex() {
+        serverByID.removeAll(keepingCapacity: true)
+        for server in servers {
+            serverByID[server.id] = server
+        }
+    }
+
+    private func persistServersIfNeeded() {
+        guard !settings.demoModeEnabled else { return }
+        do {
+            try services.configStore.saveServers(servers.map(\.config))
+        } catch {
+            lastErrorMessage = "保存服务器列表失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func stopSession(for serverId: UUID) {
+        sessionTasks[serverId]?.cancel()
+        sessionTasks.removeValue(forKey: serverId)
+        if let session = activeSessions.removeValue(forKey: serverId) {
+            Task {
+                await session.stop()
+            }
+        }
+    }
+
+    private func handleSessionEvent(_ event: SSHSessionEvent, for serverId: UUID) {
+        guard let server = serverByID[serverId] ?? servers.first(where: { $0.id == serverId }) else { return }
+        switch event {
+        case .stateChanged(let state):
+            server.connectionState = state
+            if case .awaitingHostKey(let challenge) = state {
+                pendingHostKeyChallenge = challenge
+            }
+        case .staticInfo(let info):
+            server.staticInfo = info
+        case .metricFrame(let frame):
+            let point = frame.snapshot.toTimeSeriesPoint(
+                includeVirtualNetwork: settings.showVirtualNetworkInterfaces
+            )
+            server.applySnapshot(frame.snapshot, point: point)
+            if !server.connectionState.isConnected {
+                server.connectionState = .connected
+            }
+        case .latencyMeasured(let latencyMs):
+            if var latest = server.latestSnapshot {
+                latest.latencyMs = latencyMs
+                server.latestSnapshot = latest
+            }
+        case .diagnostic:
+            break
+        }
+    }
+
+    private func activateDemoMode(applyInitialSelection: Bool) {
+        servers = PreviewFixtures.makeDemoRuntimeStates()
+        rebuildServerIndex()
+        demoTickCount = 450
+        if applyInitialSelection,
+           let index = initialDemoSelectIndex,
+           servers.indices.contains(index) {
+            selectedSidebarItem = .server(servers[index].id)
+        } else if !applyInitialSelection {
+            selectedSidebarItem = .overview
+        }
+        syncDetailVisibility()
+        restartDemoTicker()
+    }
+
+    private func restartDemoTicker() {
+        stopDemoTicker()
+        let interval = settings.refreshInterval.timeInterval
+        demoTickTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                guard !Task.isCancelled else { break }
+                await MainActor.run {
+                    self?.stepDemoTick()
+                }
+            }
+        }
+    }
+
+    private func stopDemoTicker() {
+        demoTickTask?.cancel()
+        demoTickTask = nil
+    }
+
+    private func stepDemoTick() {
+        guard settings.demoModeEnabled else { return }
+        demoTickCount += 1
+        let now = Date()
+        for server in servers where server.connectionState.isConnected {
+            let snapshot: MetricSnapshot
+            if server.id == PreviewFixtures.ubuntuServerID {
+                snapshot = PreviewFixtures.makeUbuntuSnapshot(at: now, tick: demoTickCount)
+            } else {
+                snapshot = PreviewFixtures.makeDebianSnapshot(at: now, tick: demoTickCount)
+            }
+            server.applySnapshot(
+                snapshot,
+                point: snapshot.toTimeSeriesPoint(includeVirtualNetwork: settings.showVirtualNetworkInterfaces)
+            )
+        }
+    }
+}
