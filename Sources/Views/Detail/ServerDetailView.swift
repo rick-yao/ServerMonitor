@@ -1,19 +1,29 @@
 import SwiftUI
 
-/// Full modular monitoring dashboard for a single remote Linux server.
+/// High-density single-screen cockpit dashboard for a single remote Linux server.
+///
+/// Adapts smoothly across window widths:
+/// - Wide / Full-screen (`>= 1080pt`): Compact header strip + 3-column Bento Row 1 (CPU / Memory / Network)
+///   + 2-column Bento Row 2 (Disk 42% / Processes & Threads 58%) — fits on one full screen with zero vertical scroll.
+/// - Medium (`780..<1080pt`): 2-column grid.
+/// - Narrow (`< 780pt`): Single-column scrollable stack.
 struct ServerDetailView: View {
     let runtime: ServerRuntimeState
     let store: MonitorStore
 
-    @State private var containerWidth: CGFloat = 1040
+    @State private var containerWidth: CGFloat = 1180
 
     init(runtime: ServerRuntimeState, store: MonitorStore) {
         self.runtime = runtime
         self.store = store
     }
 
+    private var isWideThreeColumn: Bool {
+        containerWidth >= 1080
+    }
+
     private var isTwoColumnLayout: Bool {
-        containerWidth >= 900
+        containerWidth >= 780
     }
 
     private var isConnectionDegraded: Bool {
@@ -38,7 +48,7 @@ struct ServerDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
                 if isConnectionDegraded {
                     ConnectionStatusBanner(runtime: runtime, store: store)
                 }
@@ -58,7 +68,7 @@ struct ServerDetailView: View {
                     MetricExtensionSectionView(slots: availableExtensionSlots)
                 }
             }
-            .padding(20)
+            .padding(12)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -85,16 +95,19 @@ struct ServerDetailView: View {
         let refDate = referenceDate
         let range = selectedTimeRange
 
-        CpuModuleView(
-            cpu: snapshot.cpu,
-            staticInfo: runtime.staticInfo,
-            history: window,
-            timeRange: range,
-            referenceDate: refDate
-        )
+        if isWideThreeColumn {
+            // Row 1: 3-column equal-width Bento (CPU | Memory & Swap | Network)
+            HStack(alignment: .top, spacing: 10) {
+                CpuModuleView(
+                    cpu: snapshot.cpu,
+                    staticInfo: runtime.staticInfo,
+                    history: window,
+                    timeRange: range,
+                    referenceDate: refDate,
+                    isCompactColumn: true
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
 
-        if isTwoColumnLayout {
-            HStack(alignment: .top, spacing: 16) {
                 MemoryModuleView(
                     memory: snapshot.memory,
                     history: window,
@@ -110,11 +123,91 @@ struct ServerDetailView: View {
                     timeRange: range,
                     speedUnit: store.settings.speedUnit,
                     defaultShowVirtual: store.settings.showVirtualNetworkInterfaces,
+                    referenceDate: refDate,
+                    isCompactColumn: true
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+
+            // Row 2: 2-column asymmetric Bento (Disk 42% | Processes & Threads 58%)
+            HStack(alignment: .top, spacing: 10) {
+                DiskModuleView(
+                    mounts: snapshot.diskMounts,
+                    diskIO: snapshot.diskIO,
+                    history: window,
+                    timeRange: range,
+                    defaultShowAllMounts: store.settings.showAllDiskMounts,
+                    referenceDate: refDate,
+                    isWideLayout: false
+                )
+                .frame(maxWidth: max(360, (containerWidth - 34) * 0.41), alignment: .top)
+
+                ProcessThreadModuleView(
+                    summary: snapshot.processSummary,
+                    processes: snapshot.topProcesses
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+        } else if isTwoColumnLayout {
+            CpuModuleView(
+                cpu: snapshot.cpu,
+                staticInfo: runtime.staticInfo,
+                history: window,
+                timeRange: range,
+                referenceDate: refDate,
+                isCompactColumn: false
+            )
+
+            HStack(alignment: .top, spacing: 10) {
+                MemoryModuleView(
+                    memory: snapshot.memory,
+                    history: window,
+                    timeRange: range,
                     referenceDate: refDate
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+
+                NetworkModuleView(
+                    serverID: runtime.id,
+                    network: snapshot.network,
+                    history: window,
+                    timeRange: range,
+                    speedUnit: store.settings.speedUnit,
+                    defaultShowVirtual: store.settings.showVirtualNetworkInterfaces,
+                    referenceDate: refDate,
+                    isCompactColumn: true
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+
+            HStack(alignment: .top, spacing: 10) {
+                DiskModuleView(
+                    mounts: snapshot.diskMounts,
+                    diskIO: snapshot.diskIO,
+                    history: window,
+                    timeRange: range,
+                    defaultShowAllMounts: store.settings.showAllDiskMounts,
+                    referenceDate: refDate,
+                    isWideLayout: false
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
+
+                ProcessThreadModuleView(
+                    summary: snapshot.processSummary,
+                    processes: snapshot.topProcesses
                 )
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         } else {
+            CpuModuleView(
+                cpu: snapshot.cpu,
+                staticInfo: runtime.staticInfo,
+                history: window,
+                timeRange: range,
+                referenceDate: refDate,
+                isCompactColumn: false
+            )
+
             MemoryModuleView(
                 memory: snapshot.memory,
                 history: window,
@@ -129,29 +222,30 @@ struct ServerDetailView: View {
                 timeRange: range,
                 speedUnit: store.settings.speedUnit,
                 defaultShowVirtual: store.settings.showVirtualNetworkInterfaces,
-                referenceDate: refDate
+                referenceDate: refDate,
+                isCompactColumn: false
+            )
+
+            DiskModuleView(
+                mounts: snapshot.diskMounts,
+                diskIO: snapshot.diskIO,
+                history: window,
+                timeRange: range,
+                defaultShowAllMounts: store.settings.showAllDiskMounts,
+                referenceDate: refDate,
+                isWideLayout: false
+            )
+
+            ProcessThreadModuleView(
+                summary: snapshot.processSummary,
+                processes: snapshot.topProcesses
             )
         }
-
-        DiskModuleView(
-            mounts: snapshot.diskMounts,
-            diskIO: snapshot.diskIO,
-            history: window,
-            timeRange: range,
-            defaultShowAllMounts: store.settings.showAllDiskMounts,
-            referenceDate: refDate,
-            isWideLayout: containerWidth >= 820
-        )
-
-        ProcessThreadModuleView(
-            summary: snapshot.processSummary,
-            processes: snapshot.topProcesses
-        )
     }
 
     private var emptySnapshotPlaceholder: some View {
         DetailCardContainer {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 switch runtime.connectionState {
                 case .connecting:
                     ProgressView()
@@ -164,7 +258,7 @@ struct ServerDetailView: View {
 
                 case .reconnecting(let attempt, let nextRetrySeconds, let lastError):
                     Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 32))
+                        .font(.system(size: 30))
                         .foregroundStyle(.orange)
                     Text("暂无可用监控快照（第 \(attempt) 次重连，\(nextRetrySeconds) 秒后重试）")
                         .font(.headline)
@@ -182,11 +276,10 @@ struct ServerDetailView: View {
                         Label("立即重连", systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
 
                 case .awaitingHostKey(let challenge):
                     Image(systemName: "key.viewfinder")
-                        .font(.system(size: 32))
+                        .font(.system(size: 30))
                         .foregroundStyle(.yellow)
                     Text("等待验证远程主机指纹")
                         .font(.headline)
@@ -204,7 +297,7 @@ struct ServerDetailView: View {
 
                 case .failed(let message):
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 32))
+                        .font(.system(size: 30))
                         .foregroundStyle(.red)
                     Text("无法获取监控数据")
                         .font(.headline)
@@ -222,7 +315,7 @@ struct ServerDetailView: View {
 
                 case .disconnected:
                     Image(systemName: "bolt.slash")
-                        .font(.system(size: 32))
+                        .font(.system(size: 30))
                         .foregroundStyle(.secondary)
                     Text("当前未连接此服务器")
                         .font(.headline)
@@ -244,7 +337,7 @@ struct ServerDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 44)
+            .padding(.vertical, 36)
         }
     }
 }
@@ -256,19 +349,19 @@ private struct ConnectionStatusBanner: View {
     let store: MonitorStore
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 10) {
             leadingIcon
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(bannerTitle)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
 
                 if let subtitle = bannerSubtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                         .textSelection(.enabled)
                 }
             }
@@ -276,21 +369,21 @@ private struct ConnectionStatusBanner: View {
             Spacer(minLength: 8)
 
             if runtime.latestSnapshot != nil {
-                Text("下方保留最近一次快照")
+                Text("下方保留最近快照")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.06), in: Capsule())
             }
 
             actionButton
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(bannerTint.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(bannerTint.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(bannerTint.opacity(0.32), lineWidth: 1)
         )
     }
@@ -301,22 +394,22 @@ private struct ConnectionStatusBanner: View {
         case .connecting:
             ProgressView()
                 .controlSize(.small)
-                .frame(width: 20, height: 20)
+                .frame(width: 16, height: 16)
         case .reconnecting:
             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                .font(.title3)
+                .font(.callout)
                 .foregroundStyle(.orange)
         case .awaitingHostKey:
             Image(systemName: "exclamationmark.shield.fill")
-                .font(.title3)
+                .font(.callout)
                 .foregroundStyle(.yellow)
         case .failed:
             Image(systemName: "xmark.octagon.fill")
-                .font(.title3)
+                .font(.callout)
                 .foregroundStyle(.red)
         case .disconnected:
             Image(systemName: "pause.circle.fill")
-                .font(.title3)
+                .font(.callout)
                 .foregroundStyle(.secondary)
         case .connected:
             EmptyView()
@@ -343,7 +436,7 @@ private struct ConnectionStatusBanner: View {
         case .connecting:
             return "正在连接 \(runtime.config.displayAddress)…"
         case .reconnecting(let attempt, let nextRetrySeconds, _):
-            return "连接已断开，正在尝试第 \(attempt) 次重连（\(nextRetrySeconds) 秒后重试）"
+            return "连接已断开，第 \(attempt) 次重连（\(nextRetrySeconds) 秒后重试）"
         case .awaitingHostKey(let challenge):
             return "需要验证主机密钥：\(challenge.host):\(challenge.port)（\(challenge.keyType)）"
         case .failed:
@@ -364,7 +457,7 @@ private struct ConnectionStatusBanner: View {
         case .failed(let message):
             return message
         case .disconnected:
-            return "已停止从此主机拉取实时指标，可随时重新建立连接。"
+            return "已停止拉取实时指标，可随时重新连接。"
         case .connecting, .connected:
             return nil
         }
@@ -430,7 +523,7 @@ struct DetailCardContainer<Content: View>: View {
     private let padding: CGFloat
     private let content: Content
 
-    init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = 12, @ViewBuilder content: () -> Content) {
         self.padding = padding
         self.content = content()
     }
@@ -441,10 +534,10 @@ struct DetailCardContainer<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 Color(nsColor: .controlBackgroundColor),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
             )
     }
@@ -466,15 +559,17 @@ struct DetailSectionHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 6) {
             Label {
                 Text(title)
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
             } icon: {
                 Image(systemName: systemImage)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
             trailing
         }
     }
@@ -492,21 +587,21 @@ struct DetailLegendDot: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
             Text(label)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
             if let value {
                 Text(value)
-                    .font(.caption.weight(.medium))
+                    .font(.caption2.weight(.semibold))
                     .monospacedDigit()
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2.5)
         .background(Color.primary.opacity(0.045), in: Capsule())
     }
 }
@@ -519,12 +614,12 @@ struct DetailChartEmptyPlaceholder: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             Image(systemName: "chart.xyaxis.line")
-                .font(.title3)
+                .font(.callout)
                 .foregroundStyle(.tertiary)
             Text(message)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -613,23 +708,16 @@ enum DetailDashboardHelpers {
     }
 }
 
-#Preview("Debian 8核 · 在线") {
+#Preview("Debian 8核 · 宽屏一屏") {
     let store = MonitorStore(services: .stub)
     let states = PreviewFixtures.makeDemoRuntimeStates()
     ServerDetailView(runtime: states[0], store: store)
-        .frame(width: 1100, height: 900)
+        .frame(width: 1280, height: 820)
 }
 
 #Preview("Ubuntu 32核 · 高负载") {
     let store = MonitorStore(services: .stub)
     let states = PreviewFixtures.makeDemoRuntimeStates()
     ServerDetailView(runtime: states[1], store: store)
-        .frame(width: 1100, height: 900)
-}
-
-#Preview("离线重连状态") {
-    let store = MonitorStore(services: .stub)
-    let states = PreviewFixtures.makeDemoRuntimeStates()
-    ServerDetailView(runtime: states[2], store: store)
-        .frame(width: 900, height: 600)
+        .frame(width: 1280, height: 820)
 }

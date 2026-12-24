@@ -45,7 +45,7 @@ struct OverviewWallView: View {
     }
 
     private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 330, maximum: 440), spacing: 16, alignment: .top)
+        GridItem(.adaptive(minimum: 290, maximum: 400), spacing: 12, alignment: .top)
     ]
 
     var body: some View {
@@ -194,8 +194,8 @@ struct OverviewWallView: View {
             .frame(width: 170)
             .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(.bar)
     }
 
@@ -234,7 +234,7 @@ struct OverviewWallView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVGrid(columns: gridColumns, spacing: 16) {
+                LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(filteredServers) { server in
                         ServerOverviewCard(
                             server: server,
@@ -275,7 +275,7 @@ struct OverviewWallView: View {
                         }
                     }
                 }
-                .padding(20)
+                .padding(14)
             }
         }
     }
@@ -301,7 +301,7 @@ private struct ServerOverviewCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             headerSection
             metricsSection
             if !server.connectionState.isConnected {
@@ -309,7 +309,7 @@ private struct ServerOverviewCard: View {
             }
             footerSection
         }
-        .padding(16)
+        .padding(12)
         .background {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(.regularMaterial)

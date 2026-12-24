@@ -1,13 +1,14 @@
 import Charts
 import SwiftUI
 
-/// CPU utilization headline, breakdown pills, load average, multi-series trend chart, and adaptive per-core display.
+/// Compact CPU utilization headline, breakdown pills, load average, multi-series chart, and adaptive per-core grid.
 struct CpuModuleView: View {
     let cpu: CpuMetrics
     let staticInfo: StaticSystemInfo?
     let history: [TimeSeriesPoint]
     let timeRange: ChartTimeRange
     let referenceDate: Date
+    var isCompactColumn: Bool = true
 
     @State private var selectedDate: Date?
 
@@ -27,94 +28,71 @@ struct CpuModuleView: View {
 
     var body: some View {
         DetailCardContainer {
-            VStack(alignment: .leading, spacing: 14) {
-                headerRow
+            VStack(alignment: .leading, spacing: 9) {
+                DetailSectionHeader(title: "CPU 与负载", systemImage: "cpu") {
+                    Text("Load \(MetricFormatters.formatLoadAverage(cpu.load1, cpu.load5, cpu.load15))")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.055), in: Capsule())
+                        .help("Load Average (1m / 5m / 15m)")
+                }
+
+                // Headline total + compact breakdown strip
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(formatPercent(cpu.totalPercent))
+                        .font(.system(size: 24, weight: .semibold, design: .rounded))
+                        .foregroundStyle(totalUsageColor)
+                        .monospacedDigit()
+
+                    if let info = staticInfo {
+                        Text(info.coreSummary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 6) {
+                        compactStat(color: .cyan, label: "用", value: formatPercent(cpu.userPercent))
+                        compactStat(color: .orange, label: "系", value: formatPercent(cpu.systemPercent))
+                        compactStat(color: .purple, label: "IO", value: formatPercent(cpu.iowaitPercent))
+                    }
+                }
 
                 cpuTrendChart
 
                 if !cpu.perCoreUsage.isEmpty {
-                    Divider()
-                        .opacity(0.55)
                     perCoreSection
                 }
             }
         }
     }
 
-    private var headerRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DetailSectionHeader(title: "CPU 使用率与系统负载", systemImage: "cpu") {
-                HStack(spacing: 6) {
-                    Text("Load Average (1m / 5m / 15m)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(MetricFormatters.formatLoadAverage(cpu.load1, cpu.load5, cpu.load15))
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.055), in: Capsule())
-                }
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 14) {
-                    headlineTotal
-                    Spacer(minLength: 8)
-                    breakdownPills
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    headlineTotal
-                    breakdownPills
-                }
-            }
-        }
-    }
-
-    private var headlineTotal: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(formatPercent(cpu.totalPercent))
-                .font(.system(size: 30, weight: .semibold, design: .rounded))
-                .foregroundStyle(totalUsageColor)
+    private func compactStat(color: Color, label: String, value: String) -> some View {
+        HStack(spacing: 3) {
+            Circle()
+                .fill(color)
+                .frame(width: 5, height: 5)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption2.weight(.medium))
                 .monospacedDigit()
-
-            if let info = staticInfo {
-                Text(info.coreSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-        }
-    }
-
-    private var breakdownPills: some View {
-        HStack(spacing: 8) {
-            DetailLegendDot(color: .blue, label: "用户 user", value: formatPercent(cpu.userPercent))
-            DetailLegendDot(color: .orange, label: "系统 sys", value: formatPercent(cpu.systemPercent))
-            DetailLegendDot(color: .purple, label: "I/O 等待 iowait", value: formatPercent(cpu.iowaitPercent))
-            DetailLegendDot(color: .secondary.opacity(0.6), label: "空闲 idle", value: formatPercent(cpu.idlePercent))
         }
     }
 
     private var cpuTrendChart: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Text("实时趋势（\(timeRange.label)）")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                HStack(spacing: 10) {
-                    inlineSeriesKey(color: .blue, label: "总计")
-                    inlineSeriesKey(color: .cyan, label: "用户")
-                    inlineSeriesKey(color: .orange, label: "系统")
-                    inlineSeriesKey(color: .purple, label: "I/O 等待")
-                }
-            }
+        let chartHeight: CGFloat = isCompactColumn ? 108 : 132
 
+        return Group {
             if history.count < 2 {
                 DetailChartEmptyPlaceholder()
-                    .frame(height: 175)
+                    .frame(height: chartHeight)
             } else {
                 Chart {
                     ForEach(history) { point in
@@ -126,7 +104,7 @@ struct CpuModuleView: View {
                         .interpolationMethod(.monotone)
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [Color.blue.opacity(0.24), Color.blue.opacity(0.02)],
+                                colors: [Color.blue.opacity(0.22), Color.blue.opacity(0.02)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -138,7 +116,7 @@ struct CpuModuleView: View {
                             series: .value("系列", "总计")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(StrokeStyle(lineWidth: 1.75))
                         .foregroundStyle(Color.blue)
 
                         LineMark(
@@ -147,8 +125,8 @@ struct CpuModuleView: View {
                             series: .value("系列", "用户")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.25))
-                        .foregroundStyle(Color.cyan.opacity(0.9))
+                        .lineStyle(StrokeStyle(lineWidth: 1.1))
+                        .foregroundStyle(Color.cyan.opacity(0.85))
 
                         LineMark(
                             x: .value("时间", point.timestamp),
@@ -156,17 +134,17 @@ struct CpuModuleView: View {
                             series: .value("系列", "系统")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.25))
-                        .foregroundStyle(Color.orange.opacity(0.9))
+                        .lineStyle(StrokeStyle(lineWidth: 1.1))
+                        .foregroundStyle(Color.orange.opacity(0.85))
 
                         LineMark(
                             x: .value("时间", point.timestamp),
-                            y: .value("I/O 等待", point.cpuIowait),
-                            series: .value("系列", "I/O 等待")
+                            y: .value("I/O", point.cpuIowait),
+                            series: .value("系列", "I/O")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.25))
-                        .foregroundStyle(Color.purple.opacity(0.9))
+                        .lineStyle(StrokeStyle(lineWidth: 1.1))
+                        .foregroundStyle(Color.purple.opacity(0.85))
                     }
 
                     if let point = hoveredPoint {
@@ -175,7 +153,7 @@ struct CpuModuleView: View {
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             .annotation(
                                 position: .top,
-                                spacing: 4,
+                                spacing: 3,
                                 overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
                             ) {
                                 cpuHoverCard(for: point)
@@ -185,13 +163,13 @@ struct CpuModuleView: View {
                 .chartXScale(domain: xDomain)
                 .chartYScale(domain: 0...100)
                 .chartYAxis {
-                    AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { value in
+                    AxisMarks(position: .leading, values: [0, 50, 100]) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.25))
+                            .foregroundStyle(Color.secondary.opacity(0.22))
                         AxisValueLabel {
                             if let pct = value.as(Double.self) {
                                 Text("\(Int(pct))%")
-                                    .font(.caption2)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -199,13 +177,13 @@ struct CpuModuleView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.14))
+                            .foregroundStyle(Color.secondary.opacity(0.12))
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.caption2)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -214,13 +192,13 @@ struct CpuModuleView: View {
                 }
                 .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
-                .frame(height: 175)
+                .frame(height: chartHeight)
             }
         }
     }
 
     private func cpuHoverCard(for point: TimeSeriesPoint) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -229,57 +207,41 @@ struct CpuModuleView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.blue)
                 .monospacedDigit()
-            Text("用户 \(formatPercent(point.cpuUser))")
+            Text("用 \(formatPercent(point.cpuUser))")
                 .font(.caption2)
                 .foregroundStyle(.cyan)
                 .monospacedDigit()
-            Text("系统 \(formatPercent(point.cpuSystem))")
+            Text("系 \(formatPercent(point.cpuSystem))")
                 .font(.caption2)
                 .foregroundStyle(.orange)
                 .monospacedDigit()
-            Text("I/O \(formatPercent(point.cpuIowait))")
-                .font(.caption2)
-                .foregroundStyle(.purple)
-                .monospacedDigit()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
         )
     }
 
-    private func inlineSeriesKey(color: Color, label: String) -> some View {
-        HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(color)
-                .frame(width: 10, height: 3)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    // MARK: - Per-Core Usage
+    // MARK: - Compact Per-Core Usage
 
     private var perCoreSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("逻辑核心负载（\(cpu.perCoreUsage.count) 核）")
-                    .font(.caption.weight(.medium))
+                Text("分核负载（\(cpu.perCoreUsage.count) 核）")
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-
                 Spacer()
-
-                if cpu.perCoreUsage.count > 16 {
-                    heatmapScaleLegend
-                }
+                Text("空闲 \(formatPercent(cpu.idlePercent))")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
             }
 
-            if cpu.perCoreUsage.count <= 16 {
+            if cpu.perCoreUsage.count <= 8 {
                 compactCoreBarsGrid
             } else {
                 heatmapCoreGrid
@@ -289,17 +251,18 @@ struct CpuModuleView: View {
 
     private var compactCoreBarsGrid: some View {
         let columns = [
-            GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 10)
+            GridItem(.flexible(), spacing: 6),
+            GridItem(.flexible(), spacing: 6)
         ]
 
-        return LazyVGrid(columns: columns, spacing: 8) {
+        return LazyVGrid(columns: columns, spacing: 4) {
             ForEach(cpu.perCoreUsage) { core in
-                HStack(spacing: 8) {
+                HStack(spacing: 5) {
                     Text("C\(core.id)")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
-                        .frame(width: 28, alignment: .leading)
+                        .frame(width: 22, alignment: .leading)
 
                     let ratio = min(1, max(0, core.usagePercent / 100))
                     ZStack(alignment: .leading) {
@@ -310,16 +273,16 @@ struct CpuModuleView: View {
                             .scaleEffect(x: max(0.02, ratio), y: 1, anchor: .leading)
                     }
                     .clipShape(Capsule())
-                    .frame(height: 7)
+                    .frame(height: 5)
 
-                    Text(formatPercent(core.usagePercent))
-                        .font(.caption2.weight(.medium))
+                    Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
+                        .font(.system(size: 10, weight: .medium))
                         .monospacedDigit()
-                        .frame(width: 42, alignment: .trailing)
+                        .frame(width: 30, alignment: .trailing)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .help("核心 \(core.id): \(formatPercent(core.usagePercent))")
             }
         }
@@ -327,51 +290,36 @@ struct CpuModuleView: View {
 
     private var heatmapCoreGrid: some View {
         let columns = [
-            GridItem(.adaptive(minimum: 44, maximum: 58), spacing: 5)
+            GridItem(.adaptive(minimum: 40, maximum: 54), spacing: 4)
         ]
 
-        return LazyVGrid(columns: columns, spacing: 5) {
-            ForEach(cpu.perCoreUsage) { core in
-                let color = coreUsageColor(core.usagePercent)
-                let fillOpacity = heatmapOpacity(for: core.usagePercent)
+        return ScrollView {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(cpu.perCoreUsage) { core in
+                    let color = coreUsageColor(core.usagePercent)
+                    let fillOpacity = heatmapOpacity(for: core.usagePercent)
 
-                VStack(spacing: 1) {
-                    Text("C\(core.id)")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
-                        .font(.system(size: 10, weight: .semibold))
-                        .monospacedDigit()
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
-                .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(color.opacity(0.35), lineWidth: 0.75)
-                )
-                .help("核心 \(core.id): \(formatPercent(core.usagePercent))")
-            }
-        }
-    }
-
-    private var heatmapScaleLegend: some View {
-        HStack(spacing: 6) {
-            Text("低")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 2) {
-                ForEach([15.0, 40.0, 68.0, 92.0], id: \.self) { sample in
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(coreUsageColor(sample).opacity(heatmapOpacity(for: sample)))
-                        .frame(width: 12, height: 8)
+                    VStack(spacing: 0.5) {
+                        Text("C\(core.id)")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .monospacedDigit()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                    .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(color.opacity(0.32), lineWidth: 0.6)
+                    )
+                    .help("核心 \(core.id): \(formatPercent(core.usagePercent))")
                 }
             }
-            Text("高")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
+        .frame(maxHeight: 84)
     }
 
     private func coreUsageColor(_ percent: Double) -> Color {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Process & scheduler thread summary strip paired with a sortable Top 20 processes table.
+/// Compact Process & scheduler thread header paired with an internally-scrollable sortable Top 20 table.
 struct ProcessThreadModuleView: View {
     let summary: ProcessThreadSummary
     let processes: [ProcessEntry]
@@ -13,16 +13,6 @@ struct ProcessThreadModuleView: View {
         case command
 
         var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .cpu: return "CPU%"
-            case .memory: return "内存%"
-            case .threads: return "线程数"
-            case .pid: return "PID"
-            case .command: return "进程名"
-            }
-        }
 
         var defaultDescending: Bool {
             switch self {
@@ -76,14 +66,20 @@ struct ProcessThreadModuleView: View {
 
     var body: some View {
         DetailCardContainer {
-            VStack(alignment: .leading, spacing: 14) {
-                DetailSectionHeader(title: "进程与线程（Top 20）", systemImage: "list.bullet.rectangle.portrait") {
-                    Text("点击列标题可切换排序")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                // Header with inline process/thread counters (saves an entire vertical band!)
+                DetailSectionHeader(title: "进程与线程 (Top 20)", systemImage: "list.bullet.rectangle.portrait") {
+                    HStack(spacing: 6) {
+                        inlineCounter(label: "进程", value: formatCount(summary.totalProcesses), color: .blue)
+                        inlineCounter(label: "线程", value: formatCount(summary.totalThreads), color: .purple)
+                        inlineCounter(label: "运行", value: formatCount(summary.runningThreads), color: .green)
+                        inlineCounter(
+                            label: "阻塞",
+                            value: formatCount(summary.blockedThreads),
+                            color: summary.blockedThreads > 0 ? .orange : .secondary
+                        )
+                    }
                 }
-
-                summaryPillsStrip
 
                 if processes.isEmpty {
                     emptyProcessNotice
@@ -94,108 +90,71 @@ struct ProcessThreadModuleView: View {
         }
     }
 
-    private var summaryPillsStrip: some View {
-        let columns = [
-            GridItem(.adaptive(minimum: 155, maximum: 260), spacing: 10)
-        ]
-
-        return LazyVGrid(columns: columns, spacing: 8) {
-            metricPill(
-                title: "总进程数",
-                value: formatCount(summary.totalProcesses),
-                icon: "square.grid.2x2",
-                color: .blue
-            )
-            metricPill(
-                title: "总线程数",
-                value: formatCount(summary.totalThreads),
-                icon: "point.3.connected.trianglepath.dotted",
-                color: .purple
-            )
-            metricPill(
-                title: "运行中 (Running)",
-                value: formatCount(summary.runningThreads),
-                icon: "bolt.fill",
-                color: .green
-            )
-            metricPill(
-                title: "阻塞中 (Blocked)",
-                value: formatCount(summary.blockedThreads),
-                icon: "hourglass",
-                color: summary.blockedThreads > 0 ? .orange : .secondary
-            )
+    private func inlineCounter(label: String, value: String, color: Color) -> some View {
+        HStack(spacing: 3) {
+            Circle()
+                .fill(color)
+                .frame(width: 5, height: 5)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
         }
-    }
-
-    private func metricPill(title: String, value: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.callout)
-                .foregroundStyle(color)
-                .frame(width: 26, height: 26)
-                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(value)
-                    .font(.title3.weight(.semibold))
-                    .monospacedDigit()
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.primary.opacity(0.045), in: Capsule())
     }
 
     private var processTable: some View {
-        VStack(spacing: 0) {
+        let rows = sortedProcesses
+        return VStack(spacing: 0) {
             tableHeaderRow
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .background(Color.primary.opacity(0.05))
 
             Divider()
                 .opacity(0.6)
 
-            LazyVStack(spacing: 0) {
-                ForEach(Array(sortedProcesses.enumerated()), id: \.element.id) { index, proc in
-                    processRow(proc, isEven: index.isMultiple(of: 2))
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, proc in
+                        processRow(proc, isEven: index.isMultiple(of: 2))
+                    }
                 }
             }
+            .frame(minHeight: 218, maxHeight: 268)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.75)
         )
     }
 
     private var tableHeaderRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             sortableHeaderButton(.pid, label: "PID", alignment: .leading)
-                .frame(width: 68, alignment: .leading)
+                .frame(width: 56, alignment: .leading)
 
             sortableHeaderButton(.command, label: "进程名", alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Text("用户")
-                .font(.caption.weight(.semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 92, alignment: .leading)
+                .frame(width: 68, alignment: .leading)
 
-            sortableHeaderButton(.threads, label: "线程数", alignment: .trailing)
-                .frame(width: 72, alignment: .trailing)
+            sortableHeaderButton(.threads, label: "线程", alignment: .trailing)
+                .frame(width: 48, alignment: .trailing)
 
             sortableHeaderButton(.cpu, label: "CPU%", alignment: .trailing)
-                .frame(width: 82, alignment: .trailing)
+                .frame(width: 60, alignment: .trailing)
 
             sortableHeaderButton(.memory, label: "内存%", alignment: .trailing)
-                .frame(width: 78, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing)
         }
     }
 
@@ -209,12 +168,12 @@ struct ProcessThreadModuleView: View {
                 isDescending = field.defaultDescending
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 2) {
                 if alignment == .trailing, isActive {
                     sortChevron
                 }
                 Text(label)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
                 if alignment == .leading, isActive {
                     sortChevron
@@ -227,54 +186,54 @@ struct ProcessThreadModuleView: View {
 
     private var sortChevron: some View {
         Image(systemName: isDescending ? "chevron.down" : "chevron.up")
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 8, weight: .bold))
             .foregroundStyle(Color.accentColor)
     }
 
     private func processRow(_ proc: ProcessEntry, isEven: Bool) -> some View {
         let isHovered = hoveredPID == proc.pid
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Text("\(proc.pid)")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .frame(width: 68, alignment: .leading)
+                .frame(width: 56, alignment: .leading)
 
             Text(proc.command)
-                .font(.caption.weight(.medium))
+                .font(.caption2.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(proc.command)
 
             Text(proc.user)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(width: 92, alignment: .leading)
+                .frame(width: 68, alignment: .leading)
 
             Text(formatCount(proc.threadCount))
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(proc.threadCount >= 50 ? Color.purple : Color.primary)
                 .monospacedDigit()
-                .frame(width: 72, alignment: .trailing)
+                .frame(width: 48, alignment: .trailing)
 
             Text(formatPercent(proc.cpuPercent))
-                .font(.caption.weight(proc.cpuPercent >= 20 ? .semibold : .regular))
+                .font(.caption2.weight(proc.cpuPercent >= 20 ? .semibold : .regular))
                 .foregroundStyle(cpuValueColor(proc.cpuPercent))
                 .monospacedDigit()
-                .frame(width: 82, alignment: .trailing)
+                .frame(width: 60, alignment: .trailing)
 
             Text(formatPercent(proc.memoryPercent))
-                .font(.caption.weight(proc.memoryPercent >= 15 ? .semibold : .regular))
+                .font(.caption2.weight(proc.memoryPercent >= 15 ? .semibold : .regular))
                 .foregroundStyle(memoryValueColor(proc.memoryPercent))
                 .monospacedDigit()
-                .frame(width: 78, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
         .background(
             isHovered
                 ? Color.accentColor.opacity(0.09)
@@ -306,11 +265,11 @@ struct ProcessThreadModuleView: View {
             Image(systemName: "info.circle")
                 .foregroundStyle(.secondary)
             Text("当前帧暂未包含进程列表，稍后将随下次采样自动刷新。")
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.vertical, 22)
+        .frame(height: 218)
         .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-/// Disk capacity mount points list (with color thresholds) paired with real-time Disk I/O read/write trend chart.
+/// Compact Disk capacity mount points list paired with real-time Disk I/O read/write trend chart.
 struct DiskModuleView: View {
     let mounts: [DiskMountMetrics]
     let diskIO: DiskIOMetrics
@@ -21,7 +21,7 @@ struct DiskModuleView: View {
         timeRange: ChartTimeRange,
         defaultShowAllMounts: Bool,
         referenceDate: Date,
-        isWideLayout: Bool = true
+        isWideLayout: Bool = false
     ) {
         self.mounts = mounts
         self.diskIO = diskIO
@@ -50,35 +50,23 @@ struct DiskModuleView: View {
 
     var body: some View {
         DetailCardContainer {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 9) {
                 DetailSectionHeader(title: "磁盘空间与实时 I/O", systemImage: "internaldrive") {
-                    Toggle("显示系统挂载点", isOn: $showAllMounts)
+                    Toggle("系统挂载", isOn: $showAllMounts)
                         .toggleStyle(.checkbox)
-                        .controlSize(.small)
-                        .font(.caption)
+                        .controlSize(.mini)
+                        .font(.caption2)
                 }
 
-                if isWideLayout {
-                    HStack(alignment: .top, spacing: 18) {
-                        mountsSection
-                            .frame(maxWidth: .infinity, alignment: .top)
-
-                        Divider()
-                            .opacity(0.55)
-
-                        diskIOSection
-                            .frame(maxWidth: .infinity, alignment: .top)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        mountsSection
-
-                        Divider()
-                            .opacity(0.55)
-
-                        diskIOSection
-                    }
+                // Inline real-time Read / Write speed pills
+                HStack(spacing: 8) {
+                    ioSpeedPill(label: "读 R", color: .blue, speed: formatSpeed(diskIO.readBytesPerSec, unit: .bytesPerSec))
+                    ioSpeedPill(label: "写 W", color: .orange, speed: formatSpeed(diskIO.writeBytesPerSec, unit: .bytesPerSec))
                 }
+
+                diskIOChart
+
+                mountsSection
             }
         }
         .onChange(of: defaultShowAllMounts) { _, newValue in
@@ -89,107 +77,90 @@ struct DiskModuleView: View {
     // MARK: - Mount Points
 
     private var mountsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("文件系统挂载点（\(displayedMounts.count)）")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Spacer()
-            }
+        let list = displayedMounts
+        return VStack(alignment: .leading, spacing: 5) {
+            Text("挂载点（\(list.count)）")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
 
-            if displayedMounts.isEmpty {
+            if list.isEmpty {
                 Text("暂无可显示的磁盘挂载点")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 24)
+                    .padding(.vertical, 12)
             } else {
-                VStack(spacing: 9) {
-                    ForEach(displayedMounts) { mount in
-                        mountRow(mount)
+                ScrollView {
+                    VStack(spacing: 5) {
+                        ForEach(list) { mount in
+                            mountRow(mount)
+                        }
                     }
                 }
+                .frame(minHeight: 80, maxHeight: 132)
             }
         }
     }
 
     private func mountRow(_ mount: DiskMountMetrics) -> some View {
         let usageColor = mountUsageColor(mount.usedPercent)
+        let ratio = min(1, max(0, mount.usedPercent / 100))
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 5) {
                 Text(mount.mountPoint)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help("\(mount.mountPoint) (\(mount.device))")
 
                 Text(mount.filesystem)
-                    .font(.caption2.weight(.medium))
+                    .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
                     .background(Color.primary.opacity(0.06), in: Capsule())
 
                 if mount.isSystemPseudo {
                     Text("系统")
-                        .font(.caption2)
+                        .font(.system(size: 9))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
                         .background(Color.secondary.opacity(0.12), in: Capsule())
                 }
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
+
+                Text("\(formatBytes(mount.usedBytes)) / \(formatBytes(mount.totalBytes))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
 
                 Text(formatPercent(mount.usedPercent))
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(usageColor)
                     .monospacedDigit()
+                    .frame(width: 40, alignment: .trailing)
             }
 
-            GeometryReader { geo in
-                let ratio = min(1, max(0, mount.usedPercent / 100))
-                ZStack(alignment: .leading) {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.08))
+                if ratio > 0.002 {
                     Capsule()
-                        .fill(Color.primary.opacity(0.08))
-                    if ratio > 0.002 {
-                        Capsule()
-                            .fill(usageColor)
-                            .frame(width: max(4, geo.size.width * ratio))
-                    }
+                        .fill(usageColor)
+                        .scaleEffect(x: max(0.015, ratio), y: 1, anchor: .leading)
                 }
             }
-            .frame(height: 7)
-
-            HStack(spacing: 8) {
-                Text(mount.device)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                Spacer(minLength: 6)
-
-                Text("已用 \(formatBytes(mount.usedBytes)) / \(formatBytes(mount.totalBytes))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-
-                Text("·")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-
-                Text("可用 \(formatBytes(mount.availableBytes))")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
+            .clipShape(Capsule())
+            .frame(height: 5)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .help("\(mount.mountPoint) (\(mount.device), \(mount.filesystem)) · 可用 \(formatBytes(mount.availableBytes))")
     }
 
     private func mountUsageColor(_ percent: Double) -> Color {
@@ -198,39 +169,13 @@ struct DiskModuleView: View {
         return .green
     }
 
-    // MARK: - Disk I/O
+    // MARK: - Disk I/O Chart
 
-    private var diskIOSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("实时块设备读写（\(timeRange.label)）")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                HStack(spacing: 10) {
-                    ioLegend(color: .blue, label: "读取")
-                    ioLegend(color: .orange, label: "写入")
-                }
-            }
-
-            HStack(spacing: 10) {
-                ioSpeedBox(
-                    title: "磁盘读取",
-                    icon: "arrow.down.doc.fill",
-                    color: .blue,
-                    speed: formatSpeed(diskIO.readBytesPerSec, unit: .bytesPerSec)
-                )
-                ioSpeedBox(
-                    title: "磁盘写入",
-                    icon: "arrow.up.doc.fill",
-                    color: .orange,
-                    speed: formatSpeed(diskIO.writeBytesPerSec, unit: .bytesPerSec)
-                )
-            }
-
+    private var diskIOChart: some View {
+        Group {
             if history.count < 2 {
                 DetailChartEmptyPlaceholder()
-                    .frame(height: 160)
+                    .frame(height: 98)
             } else {
                 Chart {
                     ForEach(history) { point in
@@ -254,7 +199,7 @@ struct DiskModuleView: View {
                             series: .value("系列", "读取")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(StrokeStyle(lineWidth: 1.75))
                         .foregroundStyle(Color.blue)
 
                         LineMark(
@@ -263,7 +208,7 @@ struct DiskModuleView: View {
                             series: .value("系列", "写入")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(StrokeStyle(lineWidth: 1.75))
                         .foregroundStyle(Color.orange)
                     }
 
@@ -273,10 +218,10 @@ struct DiskModuleView: View {
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             .annotation(
                                 position: .top,
-                                spacing: 4,
+                                spacing: 3,
                                 overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
                             ) {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 6) {
                                     Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.secondary)
@@ -290,11 +235,11 @@ struct DiskModuleView: View {
                                         .foregroundStyle(.orange)
                                         .monospacedDigit()
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
                                 )
                             }
@@ -302,13 +247,13 @@ struct DiskModuleView: View {
                 }
                 .chartXScale(domain: xDomain)
                 .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.25))
+                            .foregroundStyle(Color.secondary.opacity(0.22))
                         AxisValueLabel {
                             if let bytesPerSec = value.as(Double.self) {
                                 Text(formatSpeed(bytesPerSec, unit: .bytesPerSec))
-                                    .font(.caption2)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -318,11 +263,11 @@ struct DiskModuleView: View {
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.14))
+                            .foregroundStyle(Color.secondary.opacity(0.12))
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.caption2)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -331,41 +276,25 @@ struct DiskModuleView: View {
                 }
                 .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
-                .frame(height: 160)
+                .frame(height: 98)
             }
         }
     }
 
-    private func ioSpeedBox(title: String, icon: String, color: Color, speed: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(color)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(speed)
-                    .font(.headline.weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func ioLegend(color: Color, label: String) -> some View {
-        HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(color)
-                .frame(width: 10, height: 3)
+    private func ioSpeedPill(label: String, color: Color, speed: String) -> some View {
+        HStack(spacing: 6) {
             Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(color)
+            Spacer(minLength: 2)
+            Text(speed)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }

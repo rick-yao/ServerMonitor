@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-/// Memory & Swap utilization card with stacked breakdown bar and dual-series Swift Charts trend.
+/// Compact Memory & Swap utilization card with stacked breakdown bar, inline Swap bar, and live trend chart.
 struct MemoryModuleView: View {
     let memory: MemoryMetrics
     let history: [TimeSeriesPoint]
@@ -29,7 +29,6 @@ struct MemoryModuleView: View {
         DetailDashboardHelpers.chartXDomain(referenceDate: referenceDate, range: timeRange)
     }
 
-    /// Computes normalized non-overlapping segment ratios summing to 1.0 for the stacked RAM bar.
     private var barSegments: (used: Double, cached: Double, buffers: Double, available: Double) {
         guard memory.totalBytes > 0 else {
             return (0, 0, 0, 1)
@@ -46,50 +45,84 @@ struct MemoryModuleView: View {
 
     var body: some View {
         DetailCardContainer {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 9) {
                 DetailSectionHeader(title: "内存与 Swap", systemImage: "memorychip") {
                     Text("\(formatBytes(memory.usedBytes)) / \(formatBytes(memory.totalBytes))")
-                        .font(.caption.weight(.medium))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
 
-                headlineSection
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(formatPercent(memory.usedPercent))
+                        .font(.system(size: 24, weight: .semibold, design: .rounded))
+                        .foregroundStyle(usedAccentColor)
+                        .monospacedDigit()
+
+                    Text("已用")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Text("可用 \(formatBytes(memory.availableBytes))")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
 
                 stackedMemoryBar
 
-                memoryLegendGrid
+                // Compact 2x2 breakdown grid
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
+                    alignment: .leading,
+                    spacing: 4
+                ) {
+                    memoryStatRow(color: usedAccentColor, title: "已用", value: formatBytes(memory.usedBytes))
+                    memoryStatRow(color: .teal, title: "缓存", value: formatBytes(memory.cachedBytes))
+                    memoryStatRow(color: .indigo, title: "缓冲", value: formatBytes(memory.buffersBytes))
+                    memoryStatRow(color: .secondary.opacity(0.45), title: "可用", value: formatBytes(memory.availableBytes))
+                }
 
-                Divider()
-                    .opacity(0.55)
+                // Inline compact Swap bar
+                HStack(spacing: 8) {
+                    Text("Swap")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
 
-                swapSection
+                    if memory.hasSwap {
+                        let swapRatio = min(1, max(0, memory.swapUsedPercent / 100))
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                            if swapRatio > 0.002 {
+                                Capsule()
+                                    .fill(swapAccentColor)
+                                    .scaleEffect(x: max(0.02, swapRatio), y: 1, anchor: .leading)
+                            }
+                        }
+                        .clipShape(Capsule())
+                        .frame(height: 5)
 
-                Divider()
-                    .opacity(0.55)
+                        Text("\(formatBytes(memory.swapUsedBytes)) / \(formatBytes(memory.swapTotalBytes))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    } else {
+                        Spacer()
+                        Text("未启用")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                 memoryTrendChart
             }
-        }
-    }
-
-    private var headlineSection: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(formatPercent(memory.usedPercent))
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
-                .foregroundStyle(usedAccentColor)
-                .monospacedDigit()
-
-            Text("已用物理内存")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            Text("可用 \(formatBytes(memory.availableBytes))")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
         }
     }
 
@@ -97,7 +130,7 @@ struct MemoryModuleView: View {
         let segments = barSegments
         return GeometryReader { geo in
             let width = geo.size.width
-            HStack(spacing: 1.5) {
+            HStack(spacing: 1) {
                 if segments.used > 0.002 {
                     Rectangle()
                         .fill(usedAccentColor)
@@ -119,99 +152,32 @@ struct MemoryModuleView: View {
             }
             .clipShape(Capsule())
         }
-        .frame(height: 11)
-    }
-
-    private var memoryLegendGrid: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8)
-        ]
-
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
-            memoryStatRow(color: usedAccentColor, title: "已用 Used", value: formatBytes(memory.usedBytes))
-            memoryStatRow(color: .teal, title: "缓存 Cached", value: formatBytes(memory.cachedBytes))
-            memoryStatRow(color: .indigo, title: "缓冲 Buffers", value: formatBytes(memory.buffersBytes))
-            memoryStatRow(color: .secondary.opacity(0.45), title: "可用 Available", value: formatBytes(memory.availableBytes))
-        }
+        .frame(height: 8)
     }
 
     private func memoryStatRow(color: Color, title: String, value: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
             Text(title)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
             Text(value)
-                .font(.caption.weight(.medium))
+                .font(.caption2.weight(.semibold))
                 .monospacedDigit()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-    }
-
-    private var swapSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Swap 交换空间")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                if memory.hasSwap {
-                    Text("\(formatBytes(memory.swapUsedBytes)) / \(formatBytes(memory.swapTotalBytes))（\(formatPercent(memory.swapUsedPercent))）")
-                        .font(.caption.weight(.medium))
-                        .monospacedDigit()
-                } else {
-                    Text("未启用 Swap")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
-                }
-            }
-
-            if memory.hasSwap {
-                GeometryReader { geo in
-                    let ratio = min(1, max(0, memory.swapUsedPercent / 100))
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.primary.opacity(0.08))
-                        if ratio > 0.002 {
-                            Capsule()
-                                .fill(swapAccentColor)
-                                .frame(width: max(4, geo.size.width * ratio))
-                        }
-                    }
-                }
-                .frame(height: 7)
-            }
-        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 
     private var memoryTrendChart: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text("内存与 Swap 趋势（\(timeRange.label)）")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                HStack(spacing: 10) {
-                    legendDash(color: .blue, label: "内存 %", dashed: false)
-                    legendDash(color: .orange, label: "Swap %", dashed: true)
-                }
-            }
-
+        Group {
             if history.count < 2 {
                 DetailChartEmptyPlaceholder()
-                    .frame(height: 155)
+                    .frame(height: 108)
             } else {
                 Chart {
                     ForEach(history) { point in
@@ -223,7 +189,7 @@ struct MemoryModuleView: View {
                         .interpolationMethod(.monotone)
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [Color.blue.opacity(0.22), Color.blue.opacity(0.02)],
+                                colors: [Color.blue.opacity(0.20), Color.blue.opacity(0.02)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -235,7 +201,7 @@ struct MemoryModuleView: View {
                             series: .value("系列", "内存")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(StrokeStyle(lineWidth: 1.75))
                         .foregroundStyle(Color.blue)
 
                         LineMark(
@@ -244,7 +210,7 @@ struct MemoryModuleView: View {
                             series: .value("系列", "Swap")
                         )
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
                         .foregroundStyle(Color.orange)
                     }
 
@@ -254,10 +220,10 @@ struct MemoryModuleView: View {
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             .annotation(
                                 position: .top,
-                                spacing: 4,
+                                spacing: 3,
                                 overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
                             ) {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 6) {
                                     Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.secondary)
@@ -271,11 +237,11 @@ struct MemoryModuleView: View {
                                         .foregroundStyle(.orange)
                                         .monospacedDigit()
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
                                 )
                             }
@@ -284,13 +250,13 @@ struct MemoryModuleView: View {
                 .chartXScale(domain: xDomain)
                 .chartYScale(domain: 0...100)
                 .chartYAxis {
-                    AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { value in
+                    AxisMarks(position: .leading, values: [0, 50, 100]) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.25))
+                            .foregroundStyle(Color.secondary.opacity(0.22))
                         AxisValueLabel {
                             if let pct = value.as(Double.self) {
                                 Text("\(Int(pct))%")
-                                    .font(.caption2)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -300,11 +266,11 @@ struct MemoryModuleView: View {
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.14))
+                            .foregroundStyle(Color.secondary.opacity(0.12))
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.caption2)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -313,30 +279,8 @@ struct MemoryModuleView: View {
                 }
                 .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
-                .frame(height: 155)
+                .frame(height: 108)
             }
-        }
-    }
-
-    private func legendDash(color: Color, label: String, dashed: Bool) -> some View {
-        HStack(spacing: 4) {
-            if dashed {
-                HStack(spacing: 2) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(color)
-                        .frame(width: 4, height: 2.5)
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(color)
-                        .frame(width: 4, height: 2.5)
-                }
-            } else {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(color)
-                    .frame(width: 10, height: 3)
-            }
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
     }
 }
