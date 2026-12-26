@@ -781,7 +781,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ) { runtime in
             ServerDetailView(runtime: runtime, store: store)
         }
-        .frame(minWidth: 960, minHeight: 620)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         let hostingController = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hostingController)
@@ -791,7 +791,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
         window.collectionBehavior.insert(.moveToActiveSpace)
-        window.minSize = NSSize(width: 960, height: 620)
+        window.minSize = NSSize(width: 760, height: 560)
         window.setContentSize(NSSize(width: 1240, height: 800))
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -823,8 +823,11 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let window = NSWindow(contentViewController: hostingController)
         window.identifier = NSUserInterfaceItemIdentifier("settings")
         window.title = "设置"
-        window.styleMask = [.titled, .closable]
+        window.styleMask = [.titled, .closable, .resizable]
+        window.titlebarAppearsTransparent = true
         window.collectionBehavior.insert(.moveToActiveSpace)
+        window.minSize = NSSize(width: 560, height: 580)
+        window.setContentSize(NSSize(width: 580, height: 620))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

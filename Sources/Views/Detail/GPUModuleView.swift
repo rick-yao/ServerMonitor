@@ -8,6 +8,8 @@ struct GPUModuleView: View {
     let timeRange: ChartTimeRange
     let referenceDate: Date
 
+    @State private var isSideBySide: Bool = true
+
     private var xDomain: ClosedRange<Date> {
         DetailDashboardHelpers.chartXDomain(referenceDate: referenceDate, range: timeRange)
     }
@@ -57,6 +59,13 @@ struct GPUModuleView: View {
                     }
                 }
             }
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.size.width >= 620
+            } action: { wide in
+                if wide != isSideBySide {
+                    isSideBySide = wide
+                }
+            }
         }
     }
 
@@ -67,28 +76,36 @@ struct GPUModuleView: View {
         return "GPU"
     }
 
+    @ViewBuilder
     private func singleDeviceLayout(_ device: GPUDeviceMetrics) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            deviceCard(device, showTrendChart: false)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        if isSideBySide {
+            HStack(alignment: .top, spacing: 14) {
+                deviceCard(device, showTrendChart: false)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("实时占用趋势")
-                        .font(AppTypography.fieldLabel)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if let util = device.utilizationPercent {
-                        Text(formatPercent(util))
-                            .font(AppTypography.codeMeta)
-                            .foregroundStyle(usageColor(util))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("实时占用趋势")
+                            .font(AppTypography.fieldLabel)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let util = device.utilizationPercent {
+                            Text(formatPercent(util))
+                                .font(AppTypography.codeMeta)
+                                .foregroundStyle(usageColor(util))
+                        }
                     }
+                    gpuTrendChart(minHeight: 112, fillAvailable: true)
                 }
-                gpuTrendChart(minHeight: 112, fillAvailable: true)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                deviceCard(device, showTrendChart: false)
+                gpuTrendChart(minHeight: 112, fillAvailable: false)
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func deviceCard(_ device: GPUDeviceMetrics, showTrendChart: Bool) -> some View {

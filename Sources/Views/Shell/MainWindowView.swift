@@ -107,10 +107,10 @@ struct MainWindowView<DetailContent: View>: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 245, ideal: 275, max: 350)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 255, max: 320)
         } detail: {
             detailPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar {

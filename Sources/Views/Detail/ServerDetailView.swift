@@ -8,10 +8,16 @@ import SwiftUI
 /// - Medium (`780..<1080pt`): 2-column grid.
 /// - Narrow (`< 780pt`): Single-column scrollable stack.
 struct ServerDetailView: View {
+    private enum DetailLayoutMode: Equatable {
+        case wideThreeCol
+        case mediumTwoCol
+        case narrowOneCol
+    }
+
     let runtime: ServerRuntimeState
     let store: MonitorStore
 
-    @State private var containerWidth: CGFloat = 1180
+    @State private var layoutMode: DetailLayoutMode = .wideThreeCol
 
     init(runtime: ServerRuntimeState, store: MonitorStore) {
         self.runtime = runtime
@@ -19,11 +25,11 @@ struct ServerDetailView: View {
     }
 
     private var isWideThreeColumn: Bool {
-        containerWidth >= 1080
+        layoutMode == .wideThreeCol
     }
 
     private var isTwoColumnLayout: Bool {
-        containerWidth >= 780
+        layoutMode == .mediumTwoCol
     }
 
     private var isConnectionDegraded: Bool {
@@ -69,13 +75,19 @@ struct ServerDetailView: View {
                 }
             }
             .padding(12)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .background(LiquidGlassCanvasBackground())
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            if abs(newWidth - containerWidth) > 4 {
-                containerWidth = newWidth
+        .navigationTitle(runtime.config.name)
+        .onGeometryChange(for: DetailLayoutMode.self) { proxy in
+            let w = proxy.size.width
+            if w >= 1140 { return .wideThreeCol }
+            if w >= 820 { return .mediumTwoCol }
+            return .narrowOneCol
+        } action: { newMode in
+            if newMode != layoutMode {
+                layoutMode = newMode
             }
         }
         .onAppear {
@@ -142,7 +154,7 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isWideLayout: false
                 )
-                .frame(maxWidth: max(360, (containerWidth - 34) * 0.41), maxHeight: .infinity, alignment: .top)
+                .frame(minWidth: 340, maxWidth: 460, maxHeight: .infinity, alignment: .top)
 
                 ProcessThreadModuleView(
                     summary: snapshot.processSummary,
@@ -587,6 +599,7 @@ struct DetailCardContainer<Content: View>: View {
         content
             .padding(padding)
             .frame(
+                minWidth: 0,
                 maxWidth: .infinity,
                 maxHeight: fillHeight ? .infinity : nil,
                 alignment: .topLeading

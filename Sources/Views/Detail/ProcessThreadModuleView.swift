@@ -24,9 +24,29 @@ struct ProcessThreadModuleView: View {
         }
     }
 
+    private enum ProcessWidthTier: Equatable {
+        case full
+        case compactHeader
+        case noUser
+        case minimal
+    }
+
     @State private var sortField: SortField = .cpu
     @State private var isDescending: Bool = true
     @State private var hoveredPID: Int?
+    @State private var widthTier: ProcessWidthTier = .full
+
+    private var showUserColumn: Bool {
+        widthTier == .full || widthTier == .compactHeader
+    }
+
+    private var showThreadsColumn: Bool {
+        widthTier != .minimal
+    }
+
+    private var showExtraCounters: Bool {
+        widthTier == .full
+    }
 
     private var sortedProcesses: [ProcessEntry] {
         processes.sorted { lhs, rhs in
@@ -72,12 +92,14 @@ struct ProcessThreadModuleView: View {
                     HStack(spacing: 6) {
                         inlineCounter(label: "进程", value: formatCount(summary.totalProcesses), color: .blue)
                         inlineCounter(label: "线程", value: formatCount(summary.totalThreads), color: .purple)
-                        inlineCounter(label: "运行", value: formatCount(summary.runningThreads), color: .green)
-                        inlineCounter(
-                            label: "阻塞",
-                            value: formatCount(summary.blockedThreads),
-                            color: summary.blockedThreads > 0 ? .orange : .secondary
-                        )
+                        if showExtraCounters {
+                            inlineCounter(label: "运行", value: formatCount(summary.runningThreads), color: .green)
+                            inlineCounter(
+                                label: "阻塞",
+                                value: formatCount(summary.blockedThreads),
+                                color: summary.blockedThreads > 0 ? .orange : .secondary
+                            )
+                        }
                     }
                 }
 
@@ -85,6 +107,17 @@ struct ProcessThreadModuleView: View {
                     emptyProcessNotice
                 } else {
                     processTable
+                }
+            }
+            .onGeometryChange(for: ProcessWidthTier.self) { proxy in
+                let w = proxy.size.width
+                if w >= 500 { return .full }
+                if w >= 460 { return .compactHeader }
+                if w >= 390 { return .noUser }
+                return .minimal
+            } action: { newTier in
+                if newTier != widthTier {
+                    widthTier = newTier
                 }
             }
         }
@@ -98,10 +131,13 @@ struct ProcessThreadModuleView: View {
             Text(label)
                 .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             Text(value)
                 .font(AppTypography.pillValue)
                 .monospacedDigit()
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(Color.primary.opacity(0.045), in: Capsule())
@@ -137,25 +173,29 @@ struct ProcessThreadModuleView: View {
     private var tableHeaderRow: some View {
         HStack(spacing: 8) {
             sortableHeaderButton(.pid, label: "PID", alignment: .leading)
-                .frame(width: 62, alignment: .leading)
+                .frame(width: 58, alignment: .leading)
 
             sortableHeaderButton(.command, label: "进程名", alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            Text("用户")
-                .font(AppTypography.tableHeader)
-                .tracking(0.3)
-                .foregroundStyle(.secondary)
-                .frame(width: 76, alignment: .leading)
+            if showUserColumn {
+                Text("用户")
+                    .font(AppTypography.tableHeader)
+                    .tracking(0.3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 72, alignment: .leading)
+            }
 
-            sortableHeaderButton(.threads, label: "线程", alignment: .trailing)
-                .frame(width: 54, alignment: .trailing)
+            if showThreadsColumn {
+                sortableHeaderButton(.threads, label: "线程", alignment: .trailing)
+                    .frame(width: 50, alignment: .trailing)
+            }
 
             sortableHeaderButton(.cpu, label: "CPU%", alignment: .trailing)
-                .frame(width: 68, alignment: .trailing)
+                .frame(width: 62, alignment: .trailing)
 
             sortableHeaderButton(.memory, label: "内存%", alignment: .trailing)
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: 58, alignment: .trailing)
         }
     }
 
@@ -200,40 +240,50 @@ struct ProcessThreadModuleView: View {
                 .font(AppTypography.codeMeta)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .frame(width: 62, alignment: .leading)
+                .lineLimit(1)
+                .frame(width: 58, alignment: .leading)
 
             Text(proc.command)
                 .font(AppTypography.rowPrimary)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .help(proc.command)
 
-            Text(proc.user)
-                .font(AppTypography.rowSecondary)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: 76, alignment: .leading)
+            if showUserColumn {
+                Text(proc.user)
+                    .font(AppTypography.rowSecondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: 72, alignment: .leading)
+            }
 
-            Text(formatCount(proc.threadCount))
-                .font(AppTypography.metricValue)
-                .foregroundStyle(proc.threadCount >= 50 ? Color.purple : Color.primary)
-                .monospacedDigit()
-                .frame(width: 54, alignment: .trailing)
+            if showThreadsColumn {
+                Text(formatCount(proc.threadCount))
+                    .font(AppTypography.metricValue)
+                    .foregroundStyle(proc.threadCount >= 50 ? Color.purple : Color.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .frame(width: 50, alignment: .trailing)
+            }
 
             Text(formatPercent(proc.cpuPercent))
                 .font(proc.cpuPercent >= 20 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                 .foregroundStyle(cpuValueColor(proc.cpuPercent))
                 .monospacedDigit()
-                .frame(width: 68, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 62, alignment: .trailing)
 
             Text(formatPercent(proc.memoryPercent))
                 .font(proc.memoryPercent >= 15 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                 .foregroundStyle(memoryValueColor(proc.memoryPercent))
                 .monospacedDigit()
-                .frame(width: 64, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 58, alignment: .trailing)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4.5)

@@ -44,7 +44,7 @@ struct OverviewWallView: View {
     }
 
     private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 330, maximum: 460), spacing: 14, alignment: .top)
+        GridItem(.adaptive(minimum: 310, maximum: 460), spacing: 14, alignment: .top)
     ]
 
     var body: some View {
@@ -141,66 +141,88 @@ struct OverviewWallView: View {
     // MARK: - Top Summary Bar
 
     private var summaryBar: some View {
-        HStack(spacing: 14) {
-            LiquidGlassGroup(spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                summaryMetricsStrip
+                Spacer(minLength: 8)
+                summaryFilterPicker
+                summarySearchField(width: 175)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    summaryMetricPill(
-                        title: "全部主机",
-                        value: store.servers.count,
-                        dotColor: .accentColor
-                    )
-                    summaryMetricPill(
-                        title: "在线",
-                        value: store.onlineCount,
-                        dotColor: .green
-                    )
-                    summaryMetricPill(
-                        title: "离线 / 重连",
-                        value: store.offlineCount + store.reconnectingCount,
-                        dotColor: (store.offlineCount + store.reconnectingCount) > 0 ? .orange : .secondary
-                    )
+                    summaryMetricsStrip
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 10) {
+                    summaryFilterPicker
+                    summarySearchField(width: nil)
                 }
             }
-
-            Spacer(minLength: 12)
-
-            Picker("状态筛选", selection: $filterStatus) {
-                ForEach(StatusFilter.allCases) { option in
-                    Text(option.rawValue).tag(option)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 230)
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
-                TextField("筛选卡片…", text: $quickSearchText)
-                    .textFieldStyle(.plain)
-                    .textContentType(nil)
-                    .autocorrectionDisabled(true)
-                    .font(.callout)
-                if !quickSearchText.isEmpty {
-                    Button {
-                        quickSearchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .frame(width: 175)
-            .background(Color.primary.opacity(0.055), in: Capsule())
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .liquidGlassCard(cornerRadius: 16)
+    }
+
+    private var summaryMetricsStrip: some View {
+        LiquidGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                summaryMetricPill(
+                    title: "全部主机",
+                    value: store.servers.count,
+                    dotColor: .accentColor
+                )
+                summaryMetricPill(
+                    title: "在线",
+                    value: store.onlineCount,
+                    dotColor: .green
+                )
+                summaryMetricPill(
+                    title: "离线 / 重连",
+                    value: store.offlineCount + store.reconnectingCount,
+                    dotColor: (store.offlineCount + store.reconnectingCount) > 0 ? .orange : .secondary
+                )
+            }
+        }
+    }
+
+    private var summaryFilterPicker: some View {
+        Picker("状态筛选", selection: $filterStatus) {
+            ForEach(StatusFilter.allCases) { option in
+                Text(option.rawValue).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(minWidth: 185, maxWidth: 230)
+    }
+
+    private func summarySearchField(width: CGFloat?) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .font(.caption)
+            TextField("筛选卡片…", text: $quickSearchText)
+                .textFieldStyle(.plain)
+                .textContentType(nil)
+                .autocorrectionDisabled(true)
+                .font(.callout)
+            if !quickSearchText.isEmpty {
+                Button {
+                    quickSearchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(minWidth: width ?? 120, maxWidth: width ?? .infinity)
+        .background(Color.primary.opacity(0.055), in: Capsule())
     }
 
     private func summaryMetricPill(title: String, value: Int, dotColor: Color) -> some View {
@@ -211,9 +233,12 @@ struct OverviewWallView: View {
             Text(title)
                 .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             Text("\(value)")
                 .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Color.primary.opacity(0.05), in: Capsule())

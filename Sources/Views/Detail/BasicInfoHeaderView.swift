@@ -73,63 +73,22 @@ struct BasicInfoHeaderView: View {
     var body: some View {
         DetailCardContainer(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
-                // Row 1: Identity + status + controls (never crowded by long metadata)
-                HStack(alignment: .center, spacing: 9) {
-                    copyableChip(id: "name", copyValue: runtime.config.name) { _ in
-                        Text(runtime.config.name)
-                            .font(AppTypography.pageTitle)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                // Row 1: Identity + status + controls (auto-wraps to 2 clean rows on narrow windows)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 9) {
+                        identityHeaderGroup
+                        Spacer(minLength: 8)
+                        headerControlsGroup
                     }
 
-                    copyableChip(id: "group", copyValue: runtime.config.displayGroup) { isCopied in
-                        Text(runtime.config.displayGroup)
-                            .font(AppTypography.microBadge)
-                            .foregroundStyle(isCopied ? Color.green : Color.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                (isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)),
-                                in: Capsule()
-                            )
-                    }
-
-                    statusPill
-
-                    Spacer(minLength: 8)
-
-                    Picker("趋势窗口", selection: timeRangeBinding) {
-                        ForEach(ChartTimeRange.allCases) { range in
-                            Text(range.label).tag(range)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            identityHeaderGroup
+                            Spacer(minLength: 0)
                         }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 192)
-                    .help("切换下方所有实时趋势图的时间窗口")
-
-                    let isPinned = store.isServerPinned(runtime.id)
-                    LiquidGlassGroup(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Button {
-                                store.togglePinServer(id: runtime.id)
-                            } label: {
-                                Label(isPinned ? "已置顶" : "置顶", systemImage: isPinned ? "pin.fill" : "pin")
-                            }
-                            .liquidGlassButton(prominent: isPinned)
-                            .tint(isPinned ? .accentColor : nil)
-                            .controlSize(.small)
-                            .help(isPinned ? "取消菜单栏置顶" : "置顶到菜单栏（仅可置顶 1 台，点击顶部图标优先展示运行信息）")
-
-                            Button {
-                                store.reconnectServer(id: runtime.id)
-                            } label: {
-                                Label("重连", systemImage: "arrow.clockwise")
-                            }
-                            .liquidGlassButton()
-                            .controlSize(.small)
-                            .help("重新建立到此服务器的 SSH 监控会话")
+                        HStack(alignment: .center, spacing: 8) {
+                            headerControlsGroup
+                            Spacer(minLength: 0)
                         }
                     }
                 }
@@ -196,11 +155,79 @@ struct BasicInfoHeaderView: View {
                         )
                     }
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
         }
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
+        }
+    }
+
+    private var identityHeaderGroup: some View {
+        HStack(alignment: .center, spacing: 8) {
+            copyableChip(id: "name", copyValue: runtime.config.name) { _ in
+                Text(runtime.config.name)
+                    .font(AppTypography.pageTitle)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+
+            copyableChip(id: "group", copyValue: runtime.config.displayGroup) { isCopied in
+                Text(runtime.config.displayGroup)
+                    .font(AppTypography.microBadge)
+                    .foregroundStyle(isCopied ? Color.green : Color.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        (isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)),
+                        in: Capsule()
+                    )
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            statusPill
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var headerControlsGroup: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Picker("趋势窗口", selection: timeRangeBinding) {
+                ForEach(ChartTimeRange.allCases) { range in
+                    Text(range.label).tag(range)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .frame(width: 192)
+            .help("切换下方所有实时趋势图的时间窗口")
+
+            let isPinned = store.isServerPinned(runtime.id)
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        store.togglePinServer(id: runtime.id)
+                    } label: {
+                        Label(isPinned ? "已置顶" : "置顶", systemImage: isPinned ? "pin.fill" : "pin")
+                    }
+                    .liquidGlassButton(prominent: isPinned)
+                    .tint(isPinned ? .accentColor : nil)
+                    .controlSize(.small)
+                    .help(isPinned ? "取消菜单栏置顶" : "置顶到菜单栏（仅可置顶 1 台，点击顶部图标优先展示运行信息）")
+
+                    Button {
+                        store.reconnectServer(id: runtime.id)
+                    } label: {
+                        Label("重连", systemImage: "arrow.clockwise")
+                    }
+                    .liquidGlassButton()
+                    .controlSize(.small)
+                    .help("重新建立到此服务器的 SSH 监控会话")
+                }
+            }
         }
     }
 

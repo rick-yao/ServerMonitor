@@ -25,7 +25,8 @@ struct SettingsView: View {
                     Label("菜单栏", systemImage: "menubar.rectangle")
                 }
         }
-        .frame(width: 520, height: 470)
+        .padding(.top, 4)
+        .frame(minWidth: 560, idealWidth: 580, minHeight: 580, idealHeight: 620)
         .onAppear {
             store.refreshLaunchAtLoginStatus()
         }
@@ -60,22 +61,26 @@ struct SettingsView: View {
             }
 
             Section("启动与后台运行") {
-                Toggle(
-                    "开机时自动启动 ServerMonitor",
-                    isOn: Binding(
-                        get: { store.launchAtLoginStatus.isEnabled },
-                        set: { store.setLaunchAtLogin($0) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(
+                        "开机时自动启动 ServerMonitor",
+                        isOn: Binding(
+                            get: { store.launchAtLoginStatus.isEnabled },
+                            set: { store.setLaunchAtLogin($0) }
+                        )
                     )
-                )
-                Text("开机自启时默认静默运行，仅在顶部菜单栏显示图标，不弹出主窗口。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text("开机自启时默认静默运行，仅在顶部菜单栏显示图标，不弹出主窗口。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if store.launchAtLoginStatus == .requiresApproval {
                     HStack(spacing: 8) {
                         Text("需要在「系统设置 → 通用 → 登录项与扩展」中允许 ServerMonitor 开机启动。")
-                            .font(.caption)
+                            .font(AppTypography.fieldLabel)
                             .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         Button("打开系统设置…") {
                             store.openSystemLoginItemsSettings()
@@ -84,27 +89,33 @@ struct SettingsView: View {
                     }
                 } else if let error = store.launchAtLoginError {
                     Text(error)
-                        .font(.caption)
+                        .font(AppTypography.fieldLabel)
                         .foregroundStyle(.red)
                 }
 
-                Toggle("关闭主窗口时保持菜单栏后台运行", isOn: $store.settings.keepRunningOnWindowClose)
-                Text("开启后关闭主窗口会自动隐藏 Dock 图标，后续可通过顶部菜单栏图标重新进入主窗口。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("关闭主窗口时保持菜单栏后台运行", isOn: $store.settings.keepRunningOnWindowClose)
+                    Text("开启后关闭主窗口会自动隐藏 Dock 图标，后续可通过顶部菜单栏图标重新进入主窗口。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section("演示预览") {
-                Toggle(
-                    "启用演示数据模式",
-                    isOn: Binding(
-                        get: { store.settings.demoModeEnabled },
-                        set: { store.setDemoMode($0) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(
+                        "启用演示数据模式",
+                        isOn: Binding(
+                            get: { store.settings.demoModeEnabled },
+                            set: { store.setDemoMode($0) }
+                        )
                     )
-                )
-                Text("开启后将展示内置的模拟 Debian / Ubuntu 服务器及实时波动指标，不会连接真实主机，也不会覆盖已保存的服务器列表。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text("开启后将展示内置模拟服务器及实时指标，不会连接真实主机，也不会覆盖已保存的服务器列表。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section("关于") {
@@ -113,13 +124,13 @@ struct SettingsView: View {
                     if let appIcon = NSApp.applicationIconImage {
                         Image(nsImage: appIcon)
                             .resizable()
-                            .frame(width: 32, height: 32)
+                            .frame(width: 34, height: 34)
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text("ServerMonitor")
-                            .font(.subheadline.weight(.semibold))
+                            .font(AppTypography.sectionTitle)
                         Text("macOS 无代理 Linux 服务器实时监控工具")
-                            .font(.caption)
+                            .font(AppTypography.fieldLabel)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -147,15 +158,21 @@ struct SettingsView: View {
             }
 
             Section("默认过滤项") {
-                Toggle("默认显示虚拟网卡", isOn: $store.settings.showVirtualNetworkInterfaces)
-                Text("包含 docker0、veth*、br-* 与 lo 等虚拟或回环网络接口。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("默认显示虚拟网卡", isOn: $store.settings.showVirtualNetworkInterfaces)
+                    Text("包含 docker0、veth*、br-* 与 lo 等虚拟或回环网络接口。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-                Toggle("默认显示系统挂载点", isOn: $store.settings.showAllDiskMounts)
-                Text("包含 tmpfs、devtmpfs、squashfs、overlay 等系统伪文件系统挂载点。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("默认显示系统挂载点", isOn: $store.settings.showAllDiskMounts)
+                    Text("包含 tmpfs、devtmpfs、squashfs、overlay 等系统伪文件系统挂载点。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .formStyle(.grouped)
