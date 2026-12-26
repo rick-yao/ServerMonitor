@@ -148,6 +148,10 @@ struct ServerDetailView: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .top)
             }
+
+            if snapshot.containers.hasRuntime {
+                ContainerModuleView(summary: snapshot.containers)
+            }
         } else if isTwoColumnLayout {
             CpuModuleView(
                 cpu: snapshot.cpu,
@@ -198,6 +202,10 @@ struct ServerDetailView: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .top)
             }
+
+            if snapshot.containers.hasRuntime {
+                ContainerModuleView(summary: snapshot.containers)
+            }
         } else {
             CpuModuleView(
                 cpu: snapshot.cpu,
@@ -240,6 +248,10 @@ struct ServerDetailView: View {
                 summary: snapshot.processSummary,
                 processes: snapshot.topProcesses
             )
+
+            if snapshot.containers.hasRuntime {
+                ContainerModuleView(summary: snapshot.containers)
+            }
         }
     }
 

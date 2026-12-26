@@ -258,6 +258,69 @@ enum PreviewFixtures {
             ProcessEntry(pid: 811, command: "cron -f", user: "root", threadCount: 1, cpuPercent: 0.0, memoryPercent: 0.1)
         ]
 
+        let containers = ContainerSummary(
+            runtime: .docker,
+            availability: .ok,
+            containers: [
+                ContainerEntry(
+                    id: "a8f12c9d0e11",
+                    name: "postgres-primary",
+                    image: "postgres:16-alpine",
+                    state: .running,
+                    statusText: "Up 14 days (healthy)",
+                    ports: "127.0.0.1:5432->5432/tcp",
+                    cpuPercent: clamp(6.8 + wave * 2.1, min: 0.8, max: 24),
+                    memoryUsedBytes: 1_920 * 1024 * 1024,
+                    memoryLimitBytes: 16 * 1024 * 1024 * 1024,
+                    memoryPercent: 11.7
+                ),
+                ContainerEntry(
+                    id: "b4c9031f2a77",
+                    name: "api-gateway",
+                    image: "ghcr.io/acme/api-gateway:2.14.0",
+                    state: .running,
+                    statusText: "Up 6 days (healthy)",
+                    ports: "0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp",
+                    cpuPercent: clamp(4.2 + ripple * 1.4, min: 0.4, max: 18),
+                    memoryUsedBytes: 642 * 1024 * 1024,
+                    memoryLimitBytes: 16 * 1024 * 1024 * 1024,
+                    memoryPercent: 3.9
+                ),
+                ContainerEntry(
+                    id: "c19d771e5b02",
+                    name: "redis-cache",
+                    image: "redis:7.2-alpine",
+                    state: .running,
+                    statusText: "Up 14 days (healthy)",
+                    ports: "127.0.0.1:6379->6379/tcp",
+                    cpuPercent: clamp(1.9 + wave * 0.5, min: 0.2, max: 8),
+                    memoryUsedBytes: 418 * 1024 * 1024,
+                    memoryLimitBytes: 16 * 1024 * 1024 * 1024,
+                    memoryPercent: 2.5
+                ),
+                ContainerEntry(
+                    id: "d8024a10f9c3",
+                    name: "nginx-edge",
+                    image: "nginx:1.27-alpine",
+                    state: .running,
+                    statusText: "Up 14 days",
+                    ports: "0.0.0.0:80->80/tcp, [::]:80->80/tcp, 0.0.0.0:443->443/tcp, [::]:443->443/tcp",
+                    cpuPercent: clamp(1.1 + ripple * 0.4, min: 0.1, max: 6),
+                    memoryUsedBytes: 94 * 1024 * 1024,
+                    memoryLimitBytes: 16 * 1024 * 1024 * 1024,
+                    memoryPercent: 0.6
+                ),
+                ContainerEntry(
+                    id: "e5120b7c4d90",
+                    name: "nightly-backup",
+                    image: "offen/docker-volume-backup:v2",
+                    state: .exited,
+                    statusText: "Exited (0) 5 hours ago",
+                    ports: ""
+                )
+            ]
+        )
+
         return MetricSnapshot(
             timestamp: timestamp,
             uptimeSeconds: 1_232_580 + Double(tick * 2), // ~14 days 6 hours
@@ -291,7 +354,8 @@ enum PreviewFixtures {
                 runningThreads: 3 + (tick % 3),
                 blockedThreads: tick % 4 == 0 ? 1 : 0
             ),
-            topProcesses: processes
+            topProcesses: processes,
+            containers: containers
         )
     }
 
@@ -417,6 +481,57 @@ enum PreviewFixtures {
             ProcessEntry(pid: 422, command: "systemd-udevd", user: "root", threadCount: 1, cpuPercent: 0.0, memoryPercent: 0.1)
         ]
 
+        let containers = ContainerSummary(
+            runtime: .docker,
+            availability: .ok,
+            containers: [
+                ContainerEntry(
+                    id: "f1a23980c112",
+                    name: "clickhouse-node",
+                    image: "clickhouse/clickhouse-server:24.8",
+                    state: .running,
+                    statusText: "Up 45 days (healthy)",
+                    ports: "0.0.0.0:8123->8123/tcp, 0.0.0.0:9000->9000/tcp",
+                    cpuPercent: clamp(184.5 + ripple * 24.0, min: 35, max: 420),
+                    memoryUsedBytes: 31_740 * 1024 * 1024,
+                    memoryLimitBytes: 128 * 1024 * 1024 * 1024,
+                    memoryPercent: 24.2
+                ),
+                ContainerEntry(
+                    id: "f2b88142d409",
+                    name: "minio-object-store",
+                    image: "quay.io/minio/minio:latest",
+                    state: .running,
+                    statusText: "Up 45 days",
+                    ports: "0.0.0.0:9001->9001/tcp, 0.0.0.0:9002->9000/tcp",
+                    cpuPercent: clamp(14.3 + wave * 3.2, min: 1.5, max: 40),
+                    memoryUsedBytes: 4_020 * 1024 * 1024,
+                    memoryLimitBytes: 128 * 1024 * 1024 * 1024,
+                    memoryPercent: 3.1
+                ),
+                ContainerEntry(
+                    id: "f3c71009e231",
+                    name: "vector-ingest",
+                    image: "timberio/vector:0.41.1-debian",
+                    state: .running,
+                    statusText: "Up 19 days (healthy)",
+                    ports: "8686/tcp",
+                    cpuPercent: clamp(8.4 + ripple * 1.9, min: 1.0, max: 20),
+                    memoryUsedBytes: 1_660 * 1024 * 1024,
+                    memoryLimitBytes: 128 * 1024 * 1024 * 1024,
+                    memoryPercent: 1.3
+                ),
+                ContainerEntry(
+                    id: "f4d62311a884",
+                    name: "schema-migrator",
+                    image: "ghcr.io/acme/migrator:1.9",
+                    state: .exited,
+                    statusText: "Exited (0) 3 days ago",
+                    ports: ""
+                )
+            ]
+        )
+
         return MetricSnapshot(
             timestamp: timestamp,
             uptimeSeconds: 3_918_240 + Double(tick * 2), // ~45 days
@@ -450,7 +565,8 @@ enum PreviewFixtures {
                 runningThreads: 19 + (tick % 6),
                 blockedThreads: 2 + (tick % 2)
             ),
-            topProcesses: processes
+            topProcesses: processes,
+            containers: containers
         )
     }
 

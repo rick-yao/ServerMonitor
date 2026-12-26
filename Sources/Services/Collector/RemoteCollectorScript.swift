@@ -14,6 +14,7 @@ enum CollectorFrameMarkers {
     static let cpuInfo = "---CPUINFO---"
     static let ips = "---IPS---"
     static let vnstatCheck = "---VNSTAT_CHECK---"
+    static let containerRuntime = "---CONTAINER_RT---"
 
     // Periodic frame sections
     static let timestamp = "---TIMESTAMP---"
@@ -26,6 +27,8 @@ enum CollectorFrameMarkers {
     static let df = "---DF---"
     static let procs = "---PROCS---"
     static let vnstat = "---VNSTAT---"
+    static let containers = "---CONTAINERS---"
+    static let containerStats = "---CONTAINER_STATS---"
 }
 
 /// Generates a POSIX `sh` streaming collector script for remote Debian/Ubuntu Linux servers.
@@ -76,16 +79,46 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         export LC_ALL=C
         PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
         export PATH
-        trap 'exit 0' INT TERM HUP
+
+        TAB=$(printf '\\t')
+        C_STATS_FILE=""
+        C_STATS_PID=""
+        sm_cleanup() {
+          if [ -n "$C_STATS_PID" ]; then
+            kill "$C_STATS_PID" 2>/dev/null || true
+          fi
+          if [ -n "$C_STATS_FILE" ]; then
+            rm -f "$C_STATS_FILE" "${C_STATS_FILE}.tmp" 2>/dev/null || true
+          fi
+          exit 0
+        }
+        trap sm_cleanup INT TERM HUP
 
         INTERVAL=\(clampedInterval)
         DF_ELAPSED=10
         VNSTAT_ELAPSED=60
+        C_PS_ELAPSED=6
+        C_STATS_ELAPSED=10
+        C_LAST_OK=0
+        C_HAS_RUNNING=0
 
         if command -v vnstat >/dev/null 2>&1; then
           HAS_VNSTAT=1
         else
           HAS_VNSTAT=0
+        fi
+
+        if command -v docker >/dev/null 2>&1; then
+          CONTAINER_RT="docker"
+        elif command -v podman >/dev/null 2>&1; then
+          CONTAINER_RT="podman"
+        else
+          CONTAINER_RT=""
+        fi
+
+        if [ -n "$CONTAINER_RT" ]; then
+          C_STATS_FILE=$(mktemp /tmp/sm_cstats.XXXXXX 2>/dev/null || printf '/tmp/sm_cstats.%s' "$$")
+          rm -f "$C_STATS_FILE" 2>/dev/null || true
         fi
 
         printf '%s\\n' '\(staticBeginMarker)'
@@ -128,7 +161,9 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
 
         printf '%s\\n' '\(CollectorFrameMarkers.vnstatCheck)'
         printf '%s\\n' "$HAS_VNSTAT"
-        printf '%s\\n' '\(staticEndMarker)' || exit 0
+        printf '%s\\n' '\(CollectorFrameMarkers.containerRuntime)'
+        printf '%s\\n' "$CONTAINER_RT"
+        printf '%s\\n' '\(staticEndMarker)' || sm_cleanup
 
         while :; do
           printf '%s\\n' '\(frameBeginMarker)' || exit 0
@@ -171,9 +206,64 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
             VNSTAT_ELAPSED=$((VNSTAT_ELAPSED + INTERVAL))
           fi
 
-          printf '%s\\n' '\(frameEndMarker)' || exit 0
-          sleep "$INTERVAL" || exit 0
+          if [ -n "$CONTAINER_RT" ]; then
+            if [ "$C_PS_ELAPSED" -ge 6 ]; then
+              printf '%s\\n' '\(CollectorFrameMarkers.containers)'
+              printf 'RUNTIME=%s\\n' "$CONTAINER_RT"
+              C_OUT=$("$CONTAINER_RT" ps -a --format "{{.ID}}${TAB}{{.Names}}${TAB}{{.Image}}${TAB}{{.State}}${TAB}{{.Status}}${TAB}{{.Ports}}" 2>&1)
+              C_RC=$?
+              if [ "$C_RC" -eq 0 ]; then
+                C_LAST_OK=1
+                printf 'STATUS=ok\\n'
+                if [ -n "$C_OUT" ]; then
+                  printf '%s\\n' "$C_OUT"
+                  if printf '%s\\n' "$C_OUT" | grep -qi "${TAB}running${TAB}"; then
+                    C_HAS_RUNNING=1
+                  else
+                    C_HAS_RUNNING=0
+                  fi
+                else
+                  C_HAS_RUNNING=0
+                fi
+              else
+                C_LAST_OK=0
+                C_HAS_RUNNING=0
+                printf 'STATUS=error\\n'
+                printf 'ERR=%s\\n' "$(printf '%s' "$C_OUT" | tr '\\r\\n' '  ' | cut -c1-240)"
+              fi
+              C_PS_ELAPSED=0
+            fi
+            C_PS_ELAPSED=$((C_PS_ELAPSED + INTERVAL))
+
+            if [ -n "$C_STATS_FILE" ] && [ -s "$C_STATS_FILE" ]; then
+              printf '%s\\n' '\(CollectorFrameMarkers.containerStats)'
+              cat "$C_STATS_FILE" 2>/dev/null || true
+              rm -f "$C_STATS_FILE" 2>/dev/null || true
+            fi
+
+            if [ "$C_LAST_OK" = "1" ] && [ "$C_HAS_RUNNING" = "1" ] && [ "$C_STATS_ELAPSED" -ge 10 ]; then
+              C_RUNNING_WORKER=0
+              if [ -n "$C_STATS_PID" ] && kill -0 "$C_STATS_PID" 2>/dev/null; then
+                C_RUNNING_WORKER=1
+              fi
+              if [ "$C_RUNNING_WORKER" = "0" ]; then
+                (
+                  S_OUT=$("$CONTAINER_RT" stats --no-stream --format "{{.ID}}${TAB}{{.CPUPerc}}${TAB}{{.MemUsage}}${TAB}{{.MemPerc}}" 2>/dev/null)
+                  if [ "$?" -eq 0 ] && [ -n "$S_OUT" ]; then
+                    printf '%s\\n' "$S_OUT" > "${C_STATS_FILE}.tmp" 2>/dev/null && mv -f "${C_STATS_FILE}.tmp" "$C_STATS_FILE" 2>/dev/null || true
+                  fi
+                ) &
+                C_STATS_PID=$!
+                C_STATS_ELAPSED=0
+              fi
+            fi
+            C_STATS_ELAPSED=$((C_STATS_ELAPSED + INTERVAL))
+          fi
+
+          printf '%s\\n' '\(frameEndMarker)' || sm_cleanup
+          sleep "$INTERVAL" || sm_cleanup
         done
+        sm_cleanup
         """
     }
 }

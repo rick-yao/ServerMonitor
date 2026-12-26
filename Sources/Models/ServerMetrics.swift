@@ -16,6 +16,7 @@ struct StaticSystemInfo: Codable, Hashable, Sendable {
     var sshTargetHost: String
     var interfaceIPs: [String]
     var hasVnstat: Bool
+    var containerRuntime: ContainerRuntimeKind?
 
     init(
         hostname: String,
@@ -28,7 +29,8 @@ struct StaticSystemInfo: Codable, Hashable, Sendable {
         logicalCores: Int,
         sshTargetHost: String,
         interfaceIPs: [String] = [],
-        hasVnstat: Bool = false
+        hasVnstat: Bool = false,
+        containerRuntime: ContainerRuntimeKind? = nil
     ) {
         self.hostname = hostname
         self.osName = osName
@@ -41,6 +43,7 @@ struct StaticSystemInfo: Codable, Hashable, Sendable {
         self.sshTargetHost = sshTargetHost
         self.interfaceIPs = interfaceIPs
         self.hasVnstat = hasVnstat
+        self.containerRuntime = containerRuntime
     }
 
     var osDisplayString: String {
@@ -412,6 +415,215 @@ struct ProcessEntry: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - Container Metrics (Docker / Podman)
+
+/// Supported Linux container runtime detected on the remote host.
+enum ContainerRuntimeKind: String, Codable, Hashable, Sendable {
+    case docker
+    case podman
+
+    var displayName: String {
+        switch self {
+        case .docker: return "Docker"
+        case .podman: return "Podman"
+        }
+    }
+}
+
+/// Availability and diagnostic state of remote container collection.
+enum ContainerStatusAvailability: String, Codable, Hashable, Sendable {
+    case unavailable
+    case ok
+    case permissionDenied
+    case daemonStopped
+    case error
+}
+
+/// Normalized lifecycle state of a single container.
+enum ContainerState: String, Codable, Hashable, Sendable {
+    case running
+    case paused
+    case restarting
+    case exited
+    case created
+    case dead
+    case unknown
+
+    init(rawState: String) {
+        switch rawState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running", "up":
+            self = .running
+        case "paused":
+            self = .paused
+        case "restarting":
+            self = .restarting
+        case "exited", "stopped":
+            self = .exited
+        case "created", "configured":
+            self = .created
+        case "dead", "removing":
+            self = .dead
+        default:
+            self = .unknown
+        }
+    }
+
+    var isRunning: Bool {
+        self == .running
+    }
+
+    var isAbnormal: Bool {
+        self == .restarting || self == .dead
+    }
+
+    var label: String {
+        switch self {
+        case .running: return "运行中"
+        case .paused: return "已暂停"
+        case .restarting: return "重启中"
+        case .exited: return "已停止"
+        case .created: return "已创建"
+        case .dead: return "异常终止"
+        case .unknown: return "未知"
+        }
+    }
+}
+
+/// Snapshot of a single Docker / Podman container and its latest sampled resource usage.
+struct ContainerEntry: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    var name: String
+    var image: String
+    var state: ContainerState
+    var statusText: String
+    var ports: String
+    var cpuPercent: Double?
+    var memoryUsedBytes: UInt64?
+    var memoryLimitBytes: UInt64?
+    var memoryPercent: Double?
+
+    init(
+        id: String,
+        name: String,
+        image: String,
+        state: ContainerState,
+        statusText: String,
+        ports: String = "",
+        cpuPercent: Double? = nil,
+        memoryUsedBytes: UInt64? = nil,
+        memoryLimitBytes: UInt64? = nil,
+        memoryPercent: Double? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.image = image
+        self.state = state
+        self.statusText = statusText
+        self.ports = ports
+        self.cpuPercent = cpuPercent
+        self.memoryUsedBytes = memoryUsedBytes
+        self.memoryLimitBytes = memoryLimitBytes
+        self.memoryPercent = memoryPercent
+    }
+
+    /// Extracts `(healthy)`, `(unhealthy)`, or `(starting)` health indicator from status text.
+    var healthBadge: String? {
+        let lower = statusText.lowercased()
+        if lower.contains("(unhealthy)") { return "unhealthy" }
+        if lower.contains("(healthy)") { return "healthy" }
+        if lower.contains("(health: starting)") || lower.contains("(starting)") { return "starting" }
+        return nil
+    }
+
+    var isUnhealthy: Bool {
+        healthBadge == "unhealthy"
+    }
+
+    /// Compact deduplicated port summary (e.g. `0.0.0.0:80->80/tcp, [::]:80->80/tcp` -> `80→80/tcp`).
+    var compactPorts: String {
+        let trimmed = ports.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "--" }
+
+        var seen: Set<String> = []
+        var items: [String] = []
+        for rawPart in trimmed.split(separator: ",") {
+            let part = rawPart.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !part.isEmpty else { continue }
+
+            let formatted: String
+            if let arrowRange = part.range(of: "->") {
+                let hostSide = String(part[..<arrowRange.lowerBound])
+                let containerSide = String(part[arrowRange.upperBound...])
+                let hostPort: String
+                if let lastColon = hostSide.lastIndex(of: ":") {
+                    hostPort = String(hostSide[hostSide.index(after: lastColon)...])
+                } else {
+                    hostPort = hostSide
+                }
+                formatted = "\(hostPort)→\(containerSide)"
+            } else {
+                formatted = part
+            }
+
+            if seen.insert(formatted).inserted {
+                items.append(formatted)
+            }
+        }
+        return items.isEmpty ? "--" : items.joined(separator: ", ")
+    }
+}
+
+/// Aggregated container runtime status and container rows for one server.
+struct ContainerSummary: Codable, Hashable, Sendable {
+    var runtime: ContainerRuntimeKind?
+    var availability: ContainerStatusAvailability
+    var errorDetail: String?
+    var containers: [ContainerEntry]
+
+    init(
+        runtime: ContainerRuntimeKind? = nil,
+        availability: ContainerStatusAvailability = .unavailable,
+        errorDetail: String? = nil,
+        containers: [ContainerEntry] = []
+    ) {
+        self.runtime = runtime
+        self.availability = availability
+        self.errorDetail = errorDetail
+        self.containers = containers
+    }
+
+    static let unavailable = ContainerSummary(
+        runtime: nil,
+        availability: .unavailable,
+        errorDetail: nil,
+        containers: []
+    )
+
+    var hasRuntime: Bool {
+        availability != .unavailable && runtime != nil
+    }
+
+    var totalCount: Int {
+        containers.count
+    }
+
+    var runningCount: Int {
+        containers.filter(\.state.isRunning).count
+    }
+
+    var pausedCount: Int {
+        containers.filter { $0.state == .paused }.count
+    }
+
+    var abnormalCount: Int {
+        containers.filter { $0.state.isAbnormal || $0.isUnhealthy }.count
+    }
+
+    var stoppedCount: Int {
+        containers.filter { !$0.state.isRunning && $0.state != .paused && !$0.state.isAbnormal }.count
+    }
+}
+
 // MARK: - Metric Snapshot & Compact Time-Series Point
 
 /// Complete point-in-time metric snapshot for one server.
@@ -426,6 +638,7 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
     var diskIO: DiskIOMetrics
     var processSummary: ProcessThreadSummary
     var topProcesses: [ProcessEntry]
+    var containers: ContainerSummary
 
     init(
         timestamp: Date = Date(),
@@ -437,7 +650,8 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
         diskMounts: [DiskMountMetrics],
         diskIO: DiskIOMetrics,
         processSummary: ProcessThreadSummary,
-        topProcesses: [ProcessEntry]
+        topProcesses: [ProcessEntry],
+        containers: ContainerSummary = .unavailable
     ) {
         self.timestamp = timestamp
         self.uptimeSeconds = uptimeSeconds
@@ -449,6 +663,7 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
         self.diskIO = diskIO
         self.processSummary = processSummary
         self.topProcesses = topProcesses
+        self.containers = containers
     }
 
     func filteredDiskMounts(showAll: Bool) -> [DiskMountMetrics] {

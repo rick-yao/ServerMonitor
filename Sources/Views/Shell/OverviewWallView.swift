@@ -619,13 +619,27 @@ private struct ServerOverviewCard: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 4) {
-                    Image(systemName: "cpu")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if snapshot.containers.availability == .ok && snapshot.containers.totalCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "shippingbox")
+                                .font(.caption2)
+                                .foregroundStyle(snapshot.containers.abnormalCount > 0 ? .orange : .secondary)
+                            Text("\(snapshot.containers.runningCount)/\(snapshot.containers.totalCount)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .help("容器运行 \(snapshot.containers.runningCount) / 共 \(snapshot.containers.totalCount)")
+                    }
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "cpu")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .lineLimit(1)
             } else {

@@ -58,6 +58,13 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         let writeSectors: UInt64
     }
 
+    private struct ContainerResourceSample: Sendable {
+        let cpuPercent: Double?
+        let memoryUsedBytes: UInt64?
+        let memoryLimitBytes: UInt64?
+        let memoryPercent: Double?
+    }
+
     private enum FrameSection {
         case none
         case timestamp
@@ -70,6 +77,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         case df
         case procs
         case vnstat
+        case containers
+        case containerStats
     }
 
     // MARK: - Stateful Delta Storage
@@ -88,6 +97,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
     private var previousDiskSectors: [String: SectorCounterPair] = [:]
     private var cachedDiskMounts: [DiskMountMetrics] = []
     private var cachedVnstat: VnstatSummary?
+    private var cachedContainers: ContainerSummary = .unavailable
+    private var cachedContainerStats: [String: ContainerResourceSample] = [:]
 
     // Reusable scratch buffers to eliminate per-frame allocations
     private var scratchPerCoreFlat: ContiguousArray<CpuJiffies?> = []
@@ -102,7 +113,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         CollectorFrameMarkers.uname,
         CollectorFrameMarkers.cpuInfo,
         CollectorFrameMarkers.ips,
-        CollectorFrameMarkers.vnstatCheck
+        CollectorFrameMarkers.vnstatCheck,
+        CollectorFrameMarkers.containerRuntime
     ]
 
     private static let outerMarkers: Set<String> = [
@@ -137,6 +149,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         previousDiskSectors.removeAll(keepingCapacity: true)
         cachedDiskMounts.removeAll(keepingCapacity: true)
         cachedVnstat = nil
+        cachedContainers = .unavailable
+        cachedContainerStats.removeAll(keepingCapacity: true)
     }
 
     // MARK: - One-Shot Static Header Parser
@@ -159,6 +173,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         let interfaceIPs = Self.parseInterfaceIPs(sections[CollectorFrameMarkers.ips] ?? "")
         let vnstatFlag = Self.firstNonEmptyLine(in: sections[CollectorFrameMarkers.vnstatCheck])?.lowercased()
         let hasVnstat = (vnstatFlag == "1" || vnstatFlag == "true")
+        let runtimeRaw = Self.firstNonEmptyLine(in: sections[CollectorFrameMarkers.containerRuntime])?.lowercased() ?? ""
+        let containerRuntime = ContainerRuntimeKind(rawValue: runtimeRaw)
 
         return StaticSystemInfo(
             hostname: hostname,
@@ -171,7 +187,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             logicalCores: logicalCores,
             sshTargetHost: sshTargetHost,
             interfaceIPs: interfaceIPs,
-            hasVnstat: hasVnstat
+            hasVnstat: hasVnstat,
+            containerRuntime: containerRuntime
         )
     }
 
@@ -277,6 +294,16 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         // vnstat
         scratchVnstatBytes.removeAll(keepingCapacity: true)
 
+        // Containers
+        var sawContainersSection = false
+        var parsedContainerRuntime: ContainerRuntimeKind?
+        var parsedContainerStatusRaw: String?
+        var parsedContainerError: String?
+        var parsedContainerRows: [ContainerEntry] = []
+        var seenContainerIDs: Set<String> = []
+        var sawContainerStatsSection = false
+        var parsedContainerStats: [String: ContainerResourceSample] = [:]
+
         // Single-pass SIMD `memchr` line loop
         var pos = 0
         while pos < totalLen {
@@ -311,6 +338,10 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                         sawAnySection = true
                         if matched == .df {
                             sawDFSection = true
+                        } else if matched == .containers {
+                            sawContainersSection = true
+                        } else if matched == .containerStats {
+                            sawContainerStatsSection = true
                         }
                         pos = nextPos
                         continue
@@ -457,6 +488,21 @@ actor LinuxMetricsParser: MetricsFrameParsing {
 
                 case .vnstat:
                     scratchVnstatBytes.append(contentsOf: UnsafeBufferPointer(start: base + tStart, count: tLen))
+
+                case .containers:
+                    let rawLine = Self.makeString(base, start: tStart, end: tEnd)
+                    Self.parseContainerLine(
+                        rawLine,
+                        runtime: &parsedContainerRuntime,
+                        statusRaw: &parsedContainerStatusRaw,
+                        errorDetail: &parsedContainerError,
+                        entries: &parsedContainerRows,
+                        seenIDs: &seenContainerIDs
+                    )
+
+                case .containerStats:
+                    let rawLine = Self.makeString(base, start: tStart, end: tEnd)
+                    Self.parseContainerStatsLine(rawLine, into: &parsedContainerStats)
                 }
             }
 
@@ -582,6 +628,37 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             blockedThreads: max(0, blockedThreads)
         )
 
+        // Containers (cached between 6s ps ticks and 10s async stats ticks)
+        if sawContainerStatsSection {
+            cachedContainerStats = parsedContainerStats
+        }
+        if sawContainersSection {
+            let runtime = parsedContainerRuntime ?? cachedContainers.runtime
+            let availability: ContainerStatusAvailability
+            if parsedContainerStatusRaw == "ok" {
+                availability = .ok
+            } else if parsedContainerStatusRaw == "error" {
+                availability = Self.classifyContainerError(parsedContainerError ?? "")
+            } else if runtime != nil {
+                availability = .ok
+            } else {
+                availability = .unavailable
+            }
+            cachedContainers = ContainerSummary(
+                runtime: runtime,
+                availability: availability,
+                errorDetail: availability == .ok ? nil : parsedContainerError,
+                containers: parsedContainerRows
+            )
+            if availability != .ok || parsedContainerRows.isEmpty {
+                cachedContainerStats.removeAll(keepingCapacity: true)
+            }
+        }
+        let resolvedContainers = Self.mergeContainerStats(
+            summary: cachedContainers,
+            statsByID: cachedContainerStats
+        )
+
         // Commit timestamp state
         previousRemoteTimestampMs = remoteTimestampMs
         if uptimeSeconds > 0 {
@@ -599,7 +676,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             diskMounts: diskMounts,
             diskIO: diskIO,
             processSummary: processSummary,
-            topProcesses: topProcesses
+            topProcesses: topProcesses,
+            containers: resolvedContainers
         )
 
         let point = snapshot.toTimeSeriesPoint(includeVirtualNetwork: includeVirtualNetwork)
@@ -695,6 +773,10 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         case 9:
             if equalsASCII(base, bodyStart, bodyLen, "TIMESTAMP") { return .timestamp }
             if equalsASCII(base, bodyStart, bodyLen, "DISKSTATS") { return .diskStats }
+        case 10:
+            if equalsASCII(base, bodyStart, bodyLen, "CONTAINERS") { return .containers }
+        case 15:
+            if equalsASCII(base, bodyStart, bodyLen, "CONTAINER_STATS") { return .containerStats }
         default:
             break
         }
@@ -1875,5 +1957,226 @@ actor LinuxMetricsParser: MetricsFrameParsing {
     private nonisolated static func clampPercent(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
         return min(100.0, max(0.0, value))
+    }
+
+    // MARK: - Container Parsing Helpers
+
+    private nonisolated static func normalizeContainerID(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.count > 12 {
+            return String(trimmed.prefix(12))
+        }
+        return trimmed
+    }
+
+    private nonisolated static func normalizeContainerName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasPrefix("["), name.hasSuffix("]"), name.count >= 2 {
+            name = String(name.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if name.hasPrefix("/") {
+            name = String(name.dropFirst())
+        }
+        return name
+    }
+
+    private nonisolated static func parseContainerLine(
+        _ line: String,
+        runtime: inout ContainerRuntimeKind?,
+        statusRaw: inout String?,
+        errorDetail: inout String?,
+        entries: inout [ContainerEntry],
+        seenIDs: inout Set<String>
+    ) {
+        if line.hasPrefix("RUNTIME=") {
+            let value = String(line.dropFirst("RUNTIME=".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            runtime = ContainerRuntimeKind(rawValue: value)
+            return
+        }
+        if line.hasPrefix("STATUS=") {
+            statusRaw = String(line.dropFirst("STATUS=".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return
+        }
+        if line.hasPrefix("ERR=") {
+            let msg = String(line.dropFirst("ERR=".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !msg.isEmpty {
+                errorDetail = msg
+            }
+            return
+        }
+
+        let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard columns.count >= 4 else { return }
+
+        let id = normalizeContainerID(String(columns[0]))
+        guard !id.isEmpty, seenIDs.insert(id).inserted else { return }
+
+        let rawName = normalizeContainerName(String(columns[1]))
+        let name = rawName.isEmpty ? id : rawName
+        let image = String(columns[2]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let state = ContainerState(rawState: String(columns[3]))
+        let statusText = columns.count >= 5
+            ? String(columns[4]).trimmingCharacters(in: .whitespacesAndNewlines)
+            : state.label
+        let ports = columns.count >= 6
+            ? String(columns[5]).trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+
+        entries.append(
+            ContainerEntry(
+                id: id,
+                name: name,
+                image: image,
+                state: state,
+                statusText: statusText,
+                ports: ports
+            )
+        )
+    }
+
+    private nonisolated static func parseContainerStatsLine(
+        _ line: String,
+        into map: inout [String: ContainerResourceSample]
+    ) {
+        let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard columns.count >= 3 else { return }
+
+        let id = normalizeContainerID(String(columns[0]))
+        guard !id.isEmpty else { return }
+
+        let cpuPercent = parsePercentToken(String(columns[1]))
+        let (memUsed, memLimit) = parseMemoryUsagePair(String(columns[2]))
+        let memPercent: Double?
+        if columns.count >= 4, let explicitPct = parsePercentToken(String(columns[3])) {
+            memPercent = explicitPct
+        } else if let used = memUsed, let limit = memLimit, limit > 0 {
+            memPercent = (Double(used) / Double(limit)) * 100.0
+        } else {
+            memPercent = nil
+        }
+
+        map[id] = ContainerResourceSample(
+            cpuPercent: cpuPercent,
+            memoryUsedBytes: memUsed,
+            memoryLimitBytes: memLimit,
+            memoryPercent: memPercent
+        )
+    }
+
+    private nonisolated static func parsePercentToken(_ raw: String) -> Double? {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "%", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != "--", cleaned.lowercased() != "n/a" else {
+            return nil
+        }
+        guard let value = Double(cleaned), value.isFinite else { return nil }
+        return max(0, value)
+    }
+
+    private nonisolated static func parseMemoryUsagePair(_ raw: String) -> (UInt64?, UInt64?) {
+        let parts = raw.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        let used = parts.first.flatMap { parseHumanByteSize(String($0)) }
+        let limit = parts.count > 1 ? parseHumanByteSize(String(parts[1])) : nil
+        return (used, limit)
+    }
+
+    nonisolated static func parseHumanByteSize(_ raw: String) -> UInt64? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "--", trimmed.lowercased() != "n/a" else {
+            return nil
+        }
+
+        var numEnd = trimmed.startIndex
+        while numEnd < trimmed.endIndex {
+            let ch = trimmed[numEnd]
+            if ch.isNumber || ch == "." {
+                numEnd = trimmed.index(after: numEnd)
+            } else {
+                break
+            }
+        }
+        guard numEnd > trimmed.startIndex,
+              let value = Double(trimmed[..<numEnd]),
+              value.isFinite,
+              value >= 0 else {
+            return nil
+        }
+
+        let unit = trimmed[numEnd...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        let multiplier: Double
+        switch unit {
+        case "", "b":
+            multiplier = 1
+        case "kib":
+            multiplier = 1024
+        case "mib":
+            multiplier = 1024 * 1024
+        case "gib":
+            multiplier = 1024 * 1024 * 1024
+        case "tib":
+            multiplier = 1024 * 1024 * 1024 * 1024
+        case "kb":
+            multiplier = 1_000
+        case "mb":
+            multiplier = 1_000_000
+        case "gb":
+            multiplier = 1_000_000_000
+        case "tb":
+            multiplier = 1_000_000_000_000
+        default:
+            return nil
+        }
+
+        let bytes = value * multiplier
+        guard bytes.isFinite, bytes <= Double(UInt64.max) else { return nil }
+        return UInt64(bytes.rounded())
+    }
+
+    private nonisolated static func classifyContainerError(_ rawError: String) -> ContainerStatusAvailability {
+        let lower = rawError.lowercased()
+        if lower.contains("permission denied") || lower.contains("access denied") {
+            return .permissionDenied
+        }
+        if lower.contains("cannot connect to the docker daemon")
+            || lower.contains("is the docker daemon running")
+            || lower.contains("connection refused")
+            || lower.contains("no such file or directory")
+            || lower.contains("unable to connect to podman") {
+            return .daemonStopped
+        }
+        return .error
+    }
+
+    private nonisolated static func mergeContainerStats(
+        summary: ContainerSummary,
+        statsByID: [String: ContainerResourceSample]
+    ) -> ContainerSummary {
+        guard summary.availability == .ok, !summary.containers.isEmpty, !statsByID.isEmpty else {
+            return summary
+        }
+        var merged = summary
+        merged.containers = summary.containers.map { container in
+            guard container.state.isRunning || container.state == .paused,
+                  let sample = statsByID[container.id] else {
+                return container
+            }
+            var updated = container
+            updated.cpuPercent = sample.cpuPercent
+            updated.memoryUsedBytes = sample.memoryUsedBytes
+            updated.memoryLimitBytes = sample.memoryLimitBytes
+            updated.memoryPercent = sample.memoryPercent
+            return updated
+        }
+        return merged
     }
 }

@@ -571,4 +571,86 @@ struct MetricsParserTests {
             _ = try await parser.parseMetricFrame("not a frame", timestamp: Date(), latencyMs: nil, includeVirtualNetwork: false)
         }
     }
+
+    @Test("Parses Docker/Podman containers, merges async CPU/memory stats, caches across ticks, and classifies errors")
+    func parsesContainersAndStats() async throws {
+        let parser = LinuxMetricsParser()
+        let t1 = Date(timeIntervalSince1970: 1_700_000_300)
+        let t2 = t1.addingTimeInterval(2)
+        let t3 = t2.addingTimeInterval(2)
+
+        // Tick 1: containers list emitted, no stats yet
+        let frame1 = """
+        ---UPTIME---
+        1200.0 2400.0
+        ---CONTAINERS---
+        RUNTIME=docker
+        STATUS=ok
+        a8f12c9d0e11ffff\tpostgres-primary\tpostgres:16-alpine\trunning\tUp 14 days (healthy)\t0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp
+        b4c9031f2a77\t[worker-1]\tghcr.io/acme/worker:1.0\texited\tExited (0) 2 hours ago\t
+        """
+
+        let first = try await parser.parseMetricFrame(
+            frame1,
+            timestamp: t1,
+            latencyMs: 12,
+            includeVirtualNetwork: false
+        )
+        let c1 = first.snapshot.containers
+        #expect(c1.runtime == .docker)
+        #expect(c1.availability == .ok)
+        #expect(c1.totalCount == 2)
+        #expect(c1.runningCount == 1)
+        #expect(c1.stoppedCount == 1)
+        #expect(c1.containers[0].id == "a8f12c9d0e11")
+        #expect(c1.containers[0].healthBadge == "healthy")
+        #expect(c1.containers[0].compactPorts == "5432→5432/tcp")
+        #expect(c1.containers[0].cpuPercent == nil)
+        #expect(c1.containers[1].name == "worker-1")
+        #expect(c1.containers[1].compactPorts == "--")
+
+        // Tick 2: async stats arrive without re-emitting ---CONTAINERS--- (must merge into cached containers!)
+        let frame2 = """
+        ---UPTIME---
+        1202.0 2404.0
+        ---CONTAINER_STATS---
+        a8f12c9d0e11\t14.25%\t512.5MiB / 16GiB\t3.13%
+        b4c9031f2a77\t9.90%\t10MiB / 16GiB\t0.10%
+        """
+
+        let second = try await parser.parseMetricFrame(
+            frame2,
+            timestamp: t2,
+            latencyMs: 12,
+            includeVirtualNetwork: false
+        )
+        let c2 = second.snapshot.containers
+        #expect(c2.totalCount == 2)
+        #expect(c2.containers[0].cpuPercent == 14.25)
+        #expect(c2.containers[0].memoryUsedBytes == UInt64((512.5 * 1024 * 1024).rounded()))
+        #expect(c2.containers[0].memoryLimitBytes == UInt64(16) * 1024 * 1024 * 1024)
+        #expect(c2.containers[0].memoryPercent == 3.13)
+        // Exited container must not inherit stale stats
+        #expect(c2.containers[1].cpuPercent == nil)
+        #expect(c2.containers[1].memoryUsedBytes == nil)
+
+        // Tick 3: permission denied error classification
+        let frame3 = """
+        ---UPTIME---
+        1204.0 2408.0
+        ---CONTAINERS---
+        RUNTIME=docker
+        STATUS=error
+        ERR=permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock
+        """
+        let third = try await parser.parseMetricFrame(
+            frame3,
+            timestamp: t3,
+            latencyMs: 12,
+            includeVirtualNetwork: false
+        )
+        #expect(third.snapshot.containers.runtime == .docker)
+        #expect(third.snapshot.containers.availability == .permissionDenied)
+        #expect(third.snapshot.containers.containers.isEmpty)
+    }
 }
