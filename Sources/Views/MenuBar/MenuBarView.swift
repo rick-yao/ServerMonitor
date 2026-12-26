@@ -8,6 +8,7 @@ struct MenuBarLabelView: View {
     var onReady: ((@escaping () -> Void) -> Void)?
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
 
     init(store: MonitorStore, onReady: ((@escaping () -> Void) -> Void)? = nil) {
         self.store = store
@@ -16,7 +17,7 @@ struct MenuBarLabelView: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "server.rack")
+            menuBarIcon
             if !store.menuBarStatusText.isEmpty {
                 Text(store.menuBarStatusText)
                     .monospacedDigit()
@@ -27,6 +28,118 @@ struct MenuBarLabelView: View {
                 openWindow(id: "main")
             }
         }
+    }
+
+    @ViewBuilder
+    private var menuBarIcon: some View {
+        if let pinned = store.explicitlyPinnedServer {
+            Image(
+                nsImage: MenuBarIconRenderer.badgedServerIcon(
+                    isConnected: pinned.connectionState.isConnected,
+                    isDarkMode: colorScheme == .dark
+                )
+            )
+            .renderingMode(.original)
+        } else {
+            Image(systemName: "server.rack")
+        }
+    }
+}
+
+/// Renders a fixed-width (`18x18` pt, 2x Retina bitmap) menu bar `server.rack` icon
+/// with an embedded bottom-right green/gray connection dot, keeping the status item width unchanged.
+@MainActor
+private enum MenuBarIconRenderer {
+    private struct CacheKey: Hashable {
+        let isConnected: Bool
+        let isDarkMode: Bool
+    }
+
+    private static var cache: [CacheKey: NSImage] = [:]
+
+    static func badgedServerIcon(isConnected: Bool, isDarkMode: Bool) -> NSImage {
+        let key = CacheKey(isConnected: isConnected, isDarkMode: isDarkMode)
+        if let cached = cache[key] {
+            return cached
+        }
+
+        let pointSize = NSSize(width: 18, height: 18)
+        let scale: CGFloat = 2.0
+        let pixelWidth = Int(pointSize.width * scale)
+        let pixelHeight = Int(pointSize.height * scale)
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return NSImage(systemSymbolName: "server.rack", accessibilityDescription: "ServerMonitor") ?? NSImage()
+        }
+        rep.size = pointSize
+
+        NSGraphicsContext.saveGraphicsState()
+        if let graphicsContext = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = graphicsContext
+            let cgContext = graphicsContext.cgContext
+            cgContext.interpolationQuality = .high
+            cgContext.setAllowsAntialiasing(true)
+            cgContext.setShouldAntialias(true)
+
+            let rect = NSRect(origin: .zero, size: pointSize)
+            let symbolColor: NSColor = isDarkMode
+                ? NSColor(white: 1.0, alpha: 0.94)
+                : NSColor(white: 0.0, alpha: 0.88)
+
+            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [symbolColor]))
+
+            if let symbol = NSImage(
+                systemSymbolName: "server.rack",
+                accessibilityDescription: "ServerMonitor"
+            )?.withSymbolConfiguration(config) {
+                let symbolSize = symbol.size
+                let drawRect = NSRect(
+                    x: (rect.width - symbolSize.width) * 0.5,
+                    y: (rect.height - symbolSize.height) * 0.5,
+                    width: symbolSize.width,
+                    height: symbolSize.height
+                )
+                symbol.draw(in: drawRect)
+            }
+
+            // Punch a clean transparent halo in the bottom-right corner strictly inside the 18x18 icon
+            let cutoutRect = NSRect(x: 10.25, y: 0.25, width: 7.5, height: 7.5)
+            cgContext.saveGState()
+            cgContext.setBlendMode(.clear)
+            NSBezierPath(ovalIn: cutoutRect).fill()
+            cgContext.restoreGState()
+
+            // Draw the solid status dot (green when connected, gray otherwise)
+            let dotRect = NSRect(x: 11.25, y: 1.25, width: 5.5, height: 5.5)
+            let dotColor: NSColor = if isConnected {
+                NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+            } else if isDarkMode {
+                NSColor(srgbRed: 0.62, green: 0.64, blue: 0.68, alpha: 1.0)
+            } else {
+                NSColor(srgbRed: 0.52, green: 0.54, blue: 0.58, alpha: 1.0)
+            }
+            dotColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let image = NSImage(size: pointSize)
+        image.addRepresentation(rep)
+        image.isTemplate = false
+        cache[key] = image
+        return image
     }
 }
 
