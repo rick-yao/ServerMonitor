@@ -28,7 +28,15 @@ struct SSHMonitorSessionFactory: SSHSessionFactory, Sendable {
         initialInterval: RefreshInterval,
         includeProcesses: Bool
     ) -> any SSHMonitoringSession {
-        SSHStreamSession(
+        if config.isLocalHost {
+            return LocalMacMonitorSession(
+                serverId: config.id,
+                initialInterval: initialInterval,
+                includeProcesses: includeProcesses,
+                includeVirtualNetwork: includeVirtualNetwork
+            )
+        }
+        return SSHStreamSession(
             config: config,
             initialInterval: initialInterval,
             includeProcesses: includeProcesses,

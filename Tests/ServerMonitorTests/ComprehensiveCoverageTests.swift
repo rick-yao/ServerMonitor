@@ -25,6 +25,7 @@ struct AppSettingsAndConfigTests {
         #expect(s1.keepRunningOnWindowClose == true)
         #expect(s1.showVirtualNetworkInterfaces == false)
         #expect(s1.showAllDiskMounts == false)
+        #expect(s1.monitorLocalHost == false)
         #expect(s1.demoModeEnabled == false)
 
         var changeCallbacks = 0
@@ -40,10 +41,11 @@ struct AppSettingsAndConfigTests {
         s1.keepRunningOnWindowClose = false
         s1.showVirtualNetworkInterfaces = true
         s1.showAllDiskMounts = true
+        s1.monitorLocalHost = true
         s1.demoModeEnabled = true
-        #expect(changeCallbacks == 10)
+        #expect(changeCallbacks == 11)
 
-        // Second instance sharing the same UserDefaults suite restores all 10 properties
+        // Second instance sharing the same UserDefaults suite restores all 11 properties
         let s2 = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
         #expect(s2.refreshInterval == .fiveSeconds)
         #expect(s2.speedUnit == .bitsPerSec)
@@ -54,6 +56,7 @@ struct AppSettingsAndConfigTests {
         #expect(s2.keepRunningOnWindowClose == false)
         #expect(s2.showVirtualNetworkInterfaces == true)
         #expect(s2.showAllDiskMounts == true)
+        #expect(s2.monitorLocalHost == true)
         #expect(s2.demoModeEnabled == true)
 
         // reloadFromDefaults must NOT fire onSettingsDidChange
@@ -294,6 +297,114 @@ struct MonitorStoreExtendedTests {
         #expect(agentStore.servers[0].latestSnapshot?.gpus.devices.first?.name == "Intel UHD Graphics 730")
         #expect(agentStore.servers[1].connectionState == .reconnecting(attempt: 4, nextRetrySeconds: 16, lastError: "Connection reset"))
         #expect(agentStore.servers[2].connectionState == .awaitingHostKey(challenge))
+    }
+
+    @MainActor
+    @Test("Local host monitoring is pinned first, isolated from remote groups, immutable, and never persisted to servers.json")
+    func localHostFixedPositionImmutabilityAndIsolation() throws {
+        let suiteName = "test.servermonitor.localhost.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let r1 = ServerConfig(name: "Remote-1", group: "Prod", host: "10.0.0.1", sortOrder: 0)
+        let r2 = ServerConfig(name: "Remote-2", group: "Prod", host: "10.0.0.2", sortOrder: 1)
+        let stubStore = StubServerConfigStore(initialServers: [r1, r2])
+        let services = MonitorServices(
+            configStore: stubStore,
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory()
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        let store = MonitorStore(services: services, settings: settings)
+        store.bootstrap(startsHidden: true)
+        defer { store.terminateAllSessionsImmediately() }
+
+        #expect(store.localHostServer == nil)
+        #expect(store.servers.count == 2)
+
+        // Enable local host monitoring -> pinned at index 0, isolated from groupedServers, NOT written to servers.json
+        store.setMonitorLocalHost(true)
+        #expect(store.localHostServer?.id == ServerConfig.localHostID)
+        #expect(store.servers.first?.id == ServerConfig.localHostID)
+        #expect(store.groupedServers.flatMap(\.servers).map(\.id) == [r1.id, r2.id])
+        #expect(try stubStore.loadServers().contains(where: { $0.isLocalHost }) == false)
+
+        // Immutability: cannot update, delete, or reorder local host
+        var hackedLocal = try #require(store.localHostServer?.config)
+        hackedLocal.name = "Hacked"
+        store.updateServer(hackedLocal)
+        #expect(store.localHostServer?.config.name != "Hacked")
+
+        store.deleteServer(id: ServerConfig.localHostID)
+        #expect(store.localHostServer != nil)
+
+        store.reorderServer(draggedID: ServerConfig.localHostID, toPositionOf: r2.id)
+        store.reorderServer(draggedID: r2.id, toPositionOf: ServerConfig.localHostID)
+        #expect(store.servers.first?.id == ServerConfig.localHostID)
+
+        // Reordering remote servers keeps local host strictly at index 0 and never persists local host
+        store.reorderServer(draggedID: r2.id, toPositionOf: r1.id)
+        #expect(store.servers.map(\.id) == [ServerConfig.localHostID, r2.id, r1.id])
+        #expect(try stubStore.loadServers().map(\.id) == [r2.id, r1.id])
+
+        // Select & pin local host, then disable monitorLocalHost -> cleans selection & pin
+        store.selectSidebarItem(.server(ServerConfig.localHostID))
+        store.togglePinServer(id: ServerConfig.localHostID)
+        #expect(store.selectedSidebarItem == .server(ServerConfig.localHostID))
+        #expect(store.settings.pinnedMenuBarServerID == ServerConfig.localHostID)
+
+        store.setMonitorLocalHost(false)
+        #expect(store.localHostServer == nil)
+        #expect(store.selectedSidebarItem == .overview)
+        #expect(store.settings.pinnedMenuBarServerID == nil)
+    }
+
+    @Test("LocalMacMonitorSession collects native macOS static info and live telemetry without SSH")
+    func localMacNativeCollectorProducesValidTelemetry() async throws {
+        let info = LocalMacMonitorSession.collectStaticInfo()
+        #expect(info.osName == "macOS")
+        #expect(info.physicalCores >= 1)
+        #expect(info.logicalCores >= info.physicalCores)
+        #expect(!info.hostname.isEmpty)
+        #expect(!info.architecture.isEmpty)
+
+        #expect(LocalMacMonitorSession.isVirtualMacInterface("lo0") == true)
+        #expect(LocalMacMonitorSession.isVirtualMacInterface("utun3") == true)
+        #expect(LocalMacMonitorSession.isVirtualMacInterface("awdl0") == true)
+        #expect(LocalMacMonitorSession.isVirtualMacInterface("en0") == false)
+
+        let session = LocalMacMonitorSession(initialInterval: .oneSecond, includeProcesses: false)
+        await session.start()
+
+        var gotConnected = false
+        var gotStatic = false
+        var gotFrame: ParsedMetricFrame?
+
+        for await event in session.events {
+            switch event {
+            case .stateChanged(let state):
+                if state == .connected { gotConnected = true }
+            case .staticInfo:
+                gotStatic = true
+            case .metricFrame(let frame):
+                gotFrame = frame
+                await session.stop()
+            default:
+                break
+            }
+            if gotFrame != nil { break }
+        }
+
+        #expect(gotConnected)
+        #expect(gotStatic)
+        let frame = try #require(gotFrame)
+        #expect(frame.snapshot.latencyMs == nil)
+        #expect(frame.snapshot.uptimeSeconds > 0)
+        #expect(frame.snapshot.memory.totalBytes > 0)
+        #expect(!frame.snapshot.cpu.perCoreUsage.isEmpty)
+        #expect(!frame.snapshot.diskMounts.isEmpty)
     }
 }
 

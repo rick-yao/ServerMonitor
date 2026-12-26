@@ -628,6 +628,7 @@ struct ContainerSummary: Codable, Hashable, Sendable {
 
 /// GPU hardware vendor classification.
 enum GPUVendor: String, Codable, Hashable, Sendable {
+    case apple
     case intel
     case amd
     case nvidia
@@ -635,6 +636,7 @@ enum GPUVendor: String, Codable, Hashable, Sendable {
 
     var displayName: String {
         switch self {
+        case .apple: return "Apple"
         case .intel: return "Intel"
         case .amd: return "AMD"
         case .nvidia: return "NVIDIA"
@@ -665,6 +667,7 @@ enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
     case intelRc6
     case amdSysfs
     case nvidiaSmi
+    case iokit
     case freqOnly
 
     var badgeLabel: String {
@@ -674,6 +677,7 @@ enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
         case .intelRc6: return "RC6"
         case .amdSysfs: return "Sysfs"
         case .nvidiaSmi: return "NVML"
+        case .iokit: return "IOKit"
         case .freqOnly: return "频率"
         }
     }

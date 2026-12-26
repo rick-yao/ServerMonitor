@@ -108,6 +108,7 @@ final class AppSettings {
         static let keepRunningOnWindowClose = "sm.keepRunningOnWindowClose"
         static let showVirtualNetworkInterfaces = "sm.showVirtualNetworkInterfaces"
         static let showAllDiskMounts = "sm.showAllDiskMounts"
+        static let monitorLocalHost = "sm.monitorLocalHost"
         static let demoModeEnabled = "sm.demoModeEnabled"
     }
 
@@ -187,6 +188,13 @@ final class AppSettings {
         }
     }
 
+    var monitorLocalHost: Bool {
+        didSet {
+            defaults.set(monitorLocalHost, forKey: Keys.monitorLocalHost)
+            notifyDidChange()
+        }
+    }
+
     var demoModeEnabled: Bool {
         didSet {
             defaults.set(demoModeEnabled, forKey: Keys.demoModeEnabled)
@@ -240,6 +248,7 @@ final class AppSettings {
 
         self.showVirtualNetworkInterfaces = defaults.bool(forKey: Keys.showVirtualNetworkInterfaces)
         self.showAllDiskMounts = defaults.bool(forKey: Keys.showAllDiskMounts)
+        self.monitorLocalHost = defaults.bool(forKey: Keys.monitorLocalHost)
 
         let cliDemo = launchArguments.contains("--demo")
         self.demoModeEnabled = cliDemo || defaults.bool(forKey: Keys.demoModeEnabled)
@@ -280,6 +289,9 @@ final class AppSettings {
 
         let newShowMounts = defaults.bool(forKey: Keys.showAllDiskMounts)
         if showAllDiskMounts != newShowMounts { showAllDiskMounts = newShowMounts }
+
+        let newMonitorLocal = defaults.bool(forKey: Keys.monitorLocalHost)
+        if monitorLocalHost != newMonitorLocal { monitorLocalHost = newMonitorLocal }
 
         let newDemo = defaults.bool(forKey: Keys.demoModeEnabled)
         if demoModeEnabled != newDemo { demoModeEnabled = newDemo }

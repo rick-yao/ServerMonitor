@@ -91,6 +91,9 @@ struct ServerConfig: Identifiable, Codable, Hashable, Sendable {
 
     /// Compact human-readable endpoint string for sidebar/cards.
     var displayAddress: String {
+        if isLocalHost {
+            return "本机 · 本地直采"
+        }
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = trimmedHost.isEmpty ? effectiveSSHTarget : trimmedHost
         let userPrefix = username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\(username)@"
@@ -98,6 +101,46 @@ struct ServerConfig: Identifiable, Codable, Hashable, Sendable {
             return "\(userPrefix)\(target)"
         }
         return "\(userPrefix)\(target):\(port)"
+    }
+
+    // MARK: - Built-in Local Mac Host Identity
+
+    /// Deterministic UUID for the built-in local macOS monitoring entry (never persisted to `servers.json`).
+    static let localHostID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    static let localHostGroup = "本机"
+
+    /// Returns `true` if this entry represents the local Mac monitored natively without SSH.
+    var isLocalHost: Bool {
+        id == Self.localHostID
+    }
+
+    /// Constructs the immutable configuration for monitoring the local Mac directly via macOS APIs.
+    static func makeLocalHostConfig(customName: String? = nil) -> ServerConfig {
+        let resolvedName: String = {
+            if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return customName
+            }
+            if let localized = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !localized.isEmpty {
+                return localized
+            }
+            return "本机 Mac"
+        }()
+
+        return ServerConfig(
+            id: Self.localHostID,
+            name: resolvedName,
+            group: Self.localHostGroup,
+            host: "localhost",
+            port: 0,
+            username: NSUserName(),
+            authMethod: .sshConfig,
+            proxyJump: nil,
+            sshConfigAlias: nil,
+            notes: "本地系统接口直采（无需 SSH）",
+            isEnabled: true,
+            sortOrder: Int.min
+        )
     }
 }
 

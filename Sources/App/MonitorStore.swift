@@ -101,9 +101,19 @@ final class MonitorStore {
         return serverByID[id] ?? servers.first(where: { $0.id == id })
     }
 
-    /// Servers partitioned by `displayGroup` preserving sort order.
+    /// Built-in local Mac entry when `settings.monitorLocalHost` is enabled (always pinned at index 0, immutable).
+    var localHostServer: ServerRuntimeState? {
+        serverByID[ServerConfig.localHostID]
+    }
+
+    /// Remote SSH servers only (excluding the built-in local host).
+    var remoteServers: [ServerRuntimeState] {
+        servers.filter { !$0.config.isLocalHost }
+    }
+
+    /// Remote servers partitioned by `displayGroup` preserving sort order (local host is isolated separately).
     var groupedServers: [(group: String, servers: [ServerRuntimeState])] {
-        let sorted = servers.sorted { lhs, rhs in
+        let sorted = remoteServers.sorted { lhs, rhs in
             if lhs.config.sortOrder != rhs.config.sortOrder {
                 return lhs.config.sortOrder < rhs.config.sortOrder
             }
@@ -146,8 +156,13 @@ final class MonitorStore {
 
     /// Reorders `draggedID` to the visual position of `targetID`, synchronizing `sortOrder`
     /// (and adopting `target`'s group if moved across group boundaries) and persisting to disk.
+    /// Built-in local host is permanently fixed at position 0 and cannot be moved or displaced.
     func reorderServer(draggedID: UUID, toPositionOf targetID: UUID) {
-        guard draggedID != targetID else { return }
+        guard draggedID != targetID,
+              draggedID != ServerConfig.localHostID,
+              targetID != ServerConfig.localHostID else {
+            return
+        }
         var ordered = groupedServers.flatMap(\.servers)
         guard let fromIndex = ordered.firstIndex(where: { $0.id == draggedID }),
               let toIndex = ordered.firstIndex(where: { $0.id == targetID }) else {
@@ -165,7 +180,8 @@ final class MonitorStore {
         for (index, runtime) in ordered.enumerated() {
             runtime.config.sortOrder = index
         }
-        servers = ordered
+        let localPrefix = localHostServer.map { [$0] } ?? []
+        servers = localPrefix + ordered
         rebuildServerIndex()
         persistServersIfNeeded()
     }
@@ -288,9 +304,11 @@ final class MonitorStore {
     // MARK: - Server CRUD
 
     func addServer(_ config: ServerConfig, password: String? = nil) {
+        guard !config.isLocalHost else { return }
         var newConfig = config
-        if newConfig.sortOrder == 0 && !servers.isEmpty {
-            newConfig.sortOrder = (servers.map(\.config.sortOrder).max() ?? -1) + 1
+        let remotes = remoteServers
+        if newConfig.sortOrder == 0 && !remotes.isEmpty {
+            newConfig.sortOrder = (remotes.map(\.config.sortOrder).max() ?? -1) + 1
         }
 
         if case .password = newConfig.authMethod, let password, !password.isEmpty {
@@ -312,6 +330,7 @@ final class MonitorStore {
     }
 
     func updateServer(_ config: ServerConfig, password: String? = nil) {
+        guard !config.isLocalHost else { return }
         guard let index = servers.firstIndex(where: { $0.id == config.id }) else { return }
         let oldConfig = servers[index].config
         servers[index].config = config
@@ -354,6 +373,7 @@ final class MonitorStore {
     }
 
     func deleteServer(id: UUID) {
+        guard id != ServerConfig.localHostID else { return }
         disconnectServer(id: id)
         servers.removeAll { $0.id == id }
         serverByID.removeValue(forKey: id)
@@ -574,6 +594,13 @@ final class MonitorStore {
         }
     }
 
+    func setMonitorLocalHost(_ enabled: Bool) {
+        if settings.monitorLocalHost != enabled {
+            settings.monitorLocalHost = enabled
+        }
+        syncLocalHostPresence(shouldConnect: !isSystemSleeping && (isMainWindowVisible || settings.pinnedMenuBarServerID == ServerConfig.localHostID))
+    }
+
     func setDemoMode(_ enabled: Bool) {
         guard settings.demoModeEnabled != enabled || (enabled && servers.isEmpty) else { return }
         settings.demoModeEnabled = enabled
@@ -676,13 +703,45 @@ final class MonitorStore {
 
     private func loadPersistedServers() {
         do {
-            let configs = try services.configStore.loadServers()
-            servers = configs.map { ServerRuntimeState(config: $0) }
+            let configs = try services.configStore.loadServers().filter { !$0.isLocalHost }
+            var loaded: [ServerRuntimeState] = []
+            if settings.monitorLocalHost {
+                loaded.append(ServerRuntimeState(config: .makeLocalHostConfig()))
+            }
+            loaded.append(contentsOf: configs.map { ServerRuntimeState(config: $0) })
+            servers = loaded
             rebuildServerIndex()
         } catch {
             lastErrorMessage = "加载服务器列表失败：\(error.localizedDescription)"
-            servers = []
-            serverByID.removeAll()
+            servers = settings.monitorLocalHost ? [ServerRuntimeState(config: .makeLocalHostConfig())] : []
+            rebuildServerIndex()
+        }
+    }
+
+    private func syncLocalHostPresence(shouldConnect: Bool) {
+        if settings.monitorLocalHost {
+            if serverByID[ServerConfig.localHostID] == nil {
+                let state: ServerRuntimeState = settings.demoModeEnabled
+                    ? PreviewFixtures.makeLocalMacRuntimeState()
+                    : ServerRuntimeState(config: .makeLocalHostConfig())
+                servers.insert(state, at: 0)
+                rebuildServerIndex()
+                if !settings.demoModeEnabled && shouldConnect {
+                    connectServer(id: ServerConfig.localHostID)
+                }
+            }
+        } else {
+            if serverByID[ServerConfig.localHostID] != nil {
+                stopSession(for: ServerConfig.localHostID)
+                servers.removeAll { $0.id == ServerConfig.localHostID }
+                serverByID.removeValue(forKey: ServerConfig.localHostID)
+                if case .server(let selectedID) = selectedSidebarItem, selectedID == ServerConfig.localHostID {
+                    selectedSidebarItem = .overview
+                }
+                if settings.pinnedMenuBarServerID == ServerConfig.localHostID {
+                    settings.pinnedMenuBarServerID = nil
+                }
+            }
         }
     }
 
@@ -696,7 +755,9 @@ final class MonitorStore {
     private func persistServersIfNeeded() {
         guard !settings.demoModeEnabled else { return }
         do {
-            try services.configStore.saveServers(servers.map(\.config))
+            // Never persist the virtual built-in local Mac entry into servers.json
+            let remoteConfigs = servers.filter { !$0.config.isLocalHost }.map(\.config)
+            try services.configStore.saveServers(remoteConfigs)
             onPersistedServersDidChange?()
         } catch {
             lastErrorMessage = "保存服务器列表失败：\(error.localizedDescription)"
@@ -781,16 +842,30 @@ final class MonitorStore {
         }
 
         if !settings.demoModeEnabled {
-            if let diskConfigs = try? services.configStore.loadServers() {
+            if let rawDiskConfigs = try? services.configStore.loadServers() {
+                let diskConfigs = rawDiskConfigs.filter { !$0.isLocalHost }
                 let existingMap = serverByID
-                let newIDs = Set(diskConfigs.map(\.id))
+                var newIDs = Set(diskConfigs.map(\.id))
+                if settings.monitorLocalHost {
+                    newIDs.insert(ServerConfig.localHostID)
+                }
 
                 for oldID in Array(activeSessions.keys) where !newIDs.contains(oldID) {
                     stopSession(for: oldID)
                 }
 
                 var updatedServers: [ServerRuntimeState] = []
-                updatedServers.reserveCapacity(diskConfigs.count)
+                updatedServers.reserveCapacity(diskConfigs.count + (settings.monitorLocalHost ? 1 : 0))
+
+                if settings.monitorLocalHost {
+                    if let existingLocal = existingMap[ServerConfig.localHostID] {
+                        updatedServers.append(existingLocal)
+                    } else {
+                        let localState = ServerRuntimeState(config: .makeLocalHostConfig())
+                        updatedServers.append(localState)
+                    }
+                }
+
                 for cfg in diskConfigs {
                     if let existing = existingMap[cfg.id] {
                         let oldCfg = existing.config
@@ -823,7 +898,20 @@ final class MonitorStore {
                 }
                 servers = updatedServers
                 rebuildServerIndex()
+
+                if settings.monitorLocalHost,
+                   !isExternalUIActive,
+                   activeSessions[ServerConfig.localHostID] == nil,
+                   (isMainWindowVisible || settings.pinnedMenuBarServerID == ServerConfig.localHostID) {
+                    connectServer(id: ServerConfig.localHostID)
+                } else if !settings.monitorLocalHost {
+                    if case .server(let selID) = selectedSidebarItem, selID == ServerConfig.localHostID {
+                        selectedSidebarItem = .overview
+                    }
+                }
             }
+        } else {
+            syncLocalHostPresence(shouldConnect: false)
         }
 
         if settings.refreshInterval != oldInterval {
@@ -978,7 +1066,11 @@ final class MonitorStore {
     }
 
     private func activateDemoMode(applyInitialSelection: Bool) {
-        servers = PreviewFixtures.makeDemoRuntimeStates()
+        var demoServers = PreviewFixtures.makeDemoRuntimeStates()
+        if settings.monitorLocalHost {
+            demoServers.insert(PreviewFixtures.makeLocalMacRuntimeState(), at: 0)
+        }
+        servers = demoServers
         rebuildServerIndex()
         demoTickCount = 450
         if applyInitialSelection,
@@ -1017,7 +1109,9 @@ final class MonitorStore {
         let now = Date()
         for server in servers where server.connectionState.isConnected {
             let snapshot: MetricSnapshot
-            if server.id == PreviewFixtures.ubuntuServerID {
+            if server.config.isLocalHost {
+                snapshot = PreviewFixtures.makeLocalMacSnapshot(at: now, tick: demoTickCount)
+            } else if server.id == PreviewFixtures.ubuntuServerID {
                 snapshot = PreviewFixtures.makeUbuntuSnapshot(at: now, tick: demoTickCount)
             } else {
                 snapshot = PreviewFixtures.makeDebianSnapshot(at: now, tick: demoTickCount)

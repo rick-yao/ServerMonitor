@@ -354,6 +354,8 @@ struct GPUModuleView: View {
             return "数据源：amdgpu 内核 sysfs（零外部工具依赖）"
         case .nvidiaSmi:
             return "数据源：nvidia-smi (NVML)"
+        case .iokit:
+            return "数据源：macOS IOKit IOAccelerator（本地直采，零外部依赖）"
         case .freqOnly:
             return "数据源：内核 GPU 实时频率"
         }

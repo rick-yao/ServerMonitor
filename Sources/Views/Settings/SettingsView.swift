@@ -37,7 +37,7 @@ struct SettingsView: View {
                 }
         }
         .padding(.top, 4)
-        .frame(minWidth: 560, idealWidth: 580, minHeight: 580, idealHeight: 620)
+        .frame(minWidth: 560, idealWidth: 580, minHeight: 640, idealHeight: 690)
         .onAppear {
             store.refreshLaunchAtLoginStatus()
         }
@@ -68,6 +68,22 @@ struct SettingsView: View {
                     ForEach(ChartTimeRange.allCases) { range in
                         Text(range.label).tag(range)
                     }
+                }
+            }
+
+            Section("本机监控") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(
+                        "检测本机",
+                        isOn: Binding(
+                            get: { store.settings.monitorLocalHost },
+                            set: { store.setMonitorLocalHost($0) }
+                        )
+                    )
+                    Text("直接通过 macOS 本地系统接口实时采集本机 CPU、内存、GPU、网络、磁盘与进程状态，无需 SSH。本机将独立置顶显示于首位，不可修改或调整顺序。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

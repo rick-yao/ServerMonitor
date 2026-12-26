@@ -121,10 +121,12 @@ struct SortableColumnHeader: View {
 }
 
 /// Shared server action context menu reused across MainWindow sidebar rows and OverviewWall cards.
+/// Automatically hides edit/delete/disconnect actions for the immutable built-in local Mac host.
 struct ServerContextMenuContent: View {
     let server: ServerRuntimeState
     let store: MonitorStore
     let onRequestDelete: (ServerConfig) -> Void
+    var onOpenSettings: (() -> Void)? = nil
 
     var body: some View {
         let isPinned = store.isServerPinned(server.id)
@@ -139,31 +141,48 @@ struct ServerContextMenuContent: View {
 
         Divider()
 
-        Button {
-            store.reconnectServer(id: server.id)
-        } label: {
-            Label("立即重连", systemImage: "arrow.clockwise")
-        }
+        if server.config.isLocalHost {
+            Button {
+                store.reconnectServer(id: server.id)
+            } label: {
+                Label("刷新本机采集", systemImage: "arrow.clockwise")
+            }
 
-        Button {
-            store.disconnectServer(id: server.id)
-        } label: {
-            Label("断开连接", systemImage: "bolt.slash")
-        }
-        .disabled(server.connectionState == .disconnected)
+            if let onOpenSettings {
+                Divider()
+                Button {
+                    onOpenSettings()
+                } label: {
+                    Label("在设置中管理本机监控…", systemImage: "gearshape")
+                }
+            }
+        } else {
+            Button {
+                store.reconnectServer(id: server.id)
+            } label: {
+                Label("立即重连", systemImage: "arrow.clockwise")
+            }
 
-        Divider()
+            Button {
+                store.disconnectServer(id: server.id)
+            } label: {
+                Label("断开连接", systemImage: "bolt.slash")
+            }
+            .disabled(server.connectionState == .disconnected)
 
-        Button {
-            store.editingServer = server.config
-        } label: {
-            Label("编辑服务器…", systemImage: "pencil")
-        }
+            Divider()
 
-        Button(role: .destructive) {
-            onRequestDelete(server.config)
-        } label: {
-            Label("删除服务器", systemImage: "trash")
+            Button {
+                store.editingServer = server.config
+            } label: {
+                Label("编辑服务器…", systemImage: "pencil")
+            }
+
+            Button(role: .destructive) {
+                onRequestDelete(server.config)
+            } label: {
+                Label("删除服务器", systemImage: "trash")
+            }
         }
     }
 }

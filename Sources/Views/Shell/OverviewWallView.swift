@@ -22,6 +22,27 @@ struct OverviewWallView: View {
         self.store = store
     }
 
+    private var filteredLocalHost: ServerRuntimeState? {
+        guard let local = store.localHostServer else { return nil }
+        let matchesStatus: Bool = switch filterStatus {
+        case .all:
+            true
+        case .online:
+            local.connectionState.isConnected
+        case .attention:
+            !local.connectionState.isConnected
+        }
+        guard matchesStatus else { return nil }
+        let query = quickSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return local }
+        let matchesQuery = local.config.name.localizedStandardContains(query)
+            || "本机".localizedStandardContains(query)
+            || "macos".localizedStandardContains(query)
+            || (local.staticInfo?.hostname.localizedStandardContains(query) ?? false)
+            || (local.staticInfo?.cpuModel.localizedStandardContains(query) ?? false)
+        return matchesQuery ? local : nil
+    }
+
     private var orderedServers: [ServerRuntimeState] {
         store.groupedServers.flatMap(\.servers)
     }
@@ -262,7 +283,7 @@ struct OverviewWallView: View {
 
     @ViewBuilder
     private var cardGridContent: some View {
-        if filteredServers.isEmpty {
+        if filteredLocalHost == nil && filteredServers.isEmpty {
             ContentUnavailableView {
                 Label("无匹配的服务器", systemImage: "line.3.horizontal.decrease.circle")
             } description: {
@@ -277,45 +298,87 @@ struct OverviewWallView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVGrid(columns: gridColumns, spacing: 14) {
-                    ForEach(filteredServers) { server in
-                        ServerOverviewCard(
-                            server: server,
+                VStack(alignment: .leading, spacing: 14) {
+                    // Isolated Fixed #1 Local Mac Host Spotlight (immutable, non-draggable, visually distinct)
+                    if let local = filteredLocalHost {
+                        LocalHostOverviewBanner(
+                            server: local,
                             settings: store.settings,
-                            isPinned: store.isServerPinned(server.id),
+                            isPinned: store.isServerPinned(local.id),
                             onSelect: {
-                                store.selectSidebarItem(.server(server.id))
+                                store.selectSidebarItem(.server(local.id))
                             },
                             onTogglePin: {
-                                store.togglePinServer(id: server.id)
-                            },
-                            onRetry: {
-                                store.reconnectServer(id: server.id)
-                            },
-                            onVerifyHostKey: { challenge in
-                                store.pendingHostKeyChallenge = challenge
+                                store.togglePinServer(id: local.id)
                             }
                         )
-                        .opacity(draggingServerID == server.id ? 0.55 : 1.0)
-                        .onDrag {
-                            draggingServerID = server.id
-                            return NSItemProvider(object: server.id.uuidString as NSString)
+                        .contextMenu {
+                            ServerContextMenuContent(
+                                server: local,
+                                store: store,
+                                onRequestDelete: { _ in }
+                            )
                         }
-                        .onDrop(
-                            of: [UTType.plainText],
-                            delegate: ServerCardDropDelegate(
-                                targetID: server.id,
-                                draggingServerID: $draggingServerID,
-                                onReorder: { draggedID, targetID in
-                                    withAnimation(.snappy(duration: 0.22)) {
-                                        store.reorderServer(draggedID: draggedID, toPositionOf: targetID)
+
+                        if !filteredServers.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "server.rack")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text("远程服务器（\(filteredServers.count)）")
+                                    .font(AppTypography.subsectionTitle)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Rectangle()
+                                    .fill(Color(nsColor: .separatorColor).opacity(0.45))
+                                    .frame(height: 0.75)
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+
+                    if !filteredServers.isEmpty {
+                        LazyVGrid(columns: gridColumns, spacing: 14) {
+                            ForEach(filteredServers) { server in
+                                ServerOverviewCard(
+                                    server: server,
+                                    settings: store.settings,
+                                    isPinned: store.isServerPinned(server.id),
+                                    onSelect: {
+                                        store.selectSidebarItem(.server(server.id))
+                                    },
+                                    onTogglePin: {
+                                        store.togglePinServer(id: server.id)
+                                    },
+                                    onRetry: {
+                                        store.reconnectServer(id: server.id)
+                                    },
+                                    onVerifyHostKey: { challenge in
+                                        store.pendingHostKeyChallenge = challenge
+                                    }
+                                )
+                                .opacity(draggingServerID == server.id ? 0.55 : 1.0)
+                                .onDrag {
+                                    draggingServerID = server.id
+                                    return NSItemProvider(object: server.id.uuidString as NSString)
+                                }
+                                .onDrop(
+                                    of: [UTType.plainText],
+                                    delegate: ServerCardDropDelegate(
+                                        targetID: server.id,
+                                        draggingServerID: $draggingServerID,
+                                        onReorder: { draggedID, targetID in
+                                            withAnimation(.snappy(duration: 0.22)) {
+                                                store.reorderServer(draggedID: draggedID, toPositionOf: targetID)
+                                            }
+                                        }
+                                    )
+                                )
+                                .contextMenu {
+                                    ServerContextMenuContent(server: server, store: store) { config in
+                                        serverPendingDelete = config
                                     }
                                 }
-                            )
-                        )
-                        .contextMenu {
-                            ServerContextMenuContent(server: server, store: store) { config in
-                                serverPendingDelete = config
                             }
                         }
                     }
@@ -707,6 +770,309 @@ private struct ServerOverviewCard: View {
 
     private func usageTint(for percent: Double) -> Color {
         MetricPalette.usageColor(percent, warning: 65, critical: 85, normal: .accentColor)
+    }
+}
+
+// MARK: - Isolated Local Mac Host Spotlight Banner (Overview #1 Fixed Position)
+
+private struct LocalHostOverviewBanner: View {
+    let server: ServerRuntimeState
+    let settings: AppSettings
+    let isPinned: Bool
+    let onSelect: () -> Void
+    let onTogglePin: () -> Void
+
+    @State private var isHovering: Bool = false
+    @State private var isCompactBanner: Bool = false
+
+    private var accentGradient: LinearGradient {
+        LinearGradient(
+            colors: [Color.indigo, Color.teal],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(accentGradient)
+                        .frame(width: 36, height: 36)
+                        .shadow(color: Color.indigo.opacity(0.24), radius: 5, x: 0, y: 2)
+                    Image(systemName: "laptopcomputer")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .center, spacing: 7) {
+                        Text(server.config.name)
+                            .font(.system(size: 16.5, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Text("本机")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2)
+                            .background(accentGradient, in: Capsule())
+
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.teal)
+                                .frame(width: 6, height: 6)
+                            Text("本地直采 · 免 SSH")
+                                .font(AppTypography.microBadge.weight(.semibold))
+                                .foregroundStyle(Color.teal)
+                        }
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 2)
+                        .background(Color.teal.opacity(0.12), in: Capsule())
+                    }
+
+                    if let info = server.staticInfo {
+                        Text("\(info.osDisplayString) · \(info.cpuModel) (\(info.coreSummary))")
+                            .font(AppTypography.fieldLabel)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        Text("正在采集本机系统信息…")
+                            .font(AppTypography.fieldLabel)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                if let snapshot = server.latestSnapshot {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock")
+                            .font(.caption)
+                        Text(MetricFormatters.formatUptime(snapshot.uptimeSeconds))
+                            .monospacedDigit()
+                    }
+                    .font(AppTypography.codeMeta)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Button {
+                    onTogglePin()
+                } label: {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.caption)
+                        .foregroundStyle(isPinned ? Color.indigo : Color.secondary)
+                        .padding(5)
+                        .background(
+                            Circle()
+                                .fill(isPinned ? Color.indigo.opacity(0.14) : Color.primary.opacity(isHovering ? 0.06 : 0))
+                        )
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help(isPinned ? "取消菜单栏置顶" : "将本机置顶到顶部菜单栏")
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isHovering ? Color.indigo : Color.secondary.opacity(0.6))
+            }
+
+            if let snapshot = server.latestSnapshot {
+                if isCompactBanner {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 10) {
+                            cpuTile(snapshot)
+                            memoryTile(snapshot)
+                        }
+                        HStack(spacing: 10) {
+                            if snapshot.gpus.hasGPU {
+                                gpuTile(snapshot)
+                            }
+                            networkDiskTile(snapshot)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        cpuTile(snapshot)
+                        memoryTile(snapshot)
+                        if snapshot.gpus.hasGPU {
+                            gpuTile(snapshot)
+                        }
+                        networkDiskTile(snapshot)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color.indigo.opacity(isHovering ? 0.11 : 0.075),
+                            Color.teal.opacity(isHovering ? 0.085 : 0.055)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .allowsHitTesting(false)
+        }
+        .liquidGlassCard(cornerRadius: 16, tint: Color.indigo.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.indigo.opacity(isHovering ? 0.65 : 0.42),
+                            Color.teal.opacity(isHovering ? 0.55 : 0.34)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: isHovering ? 1.5 : 1.15
+                )
+                .allowsHitTesting(false)
+        )
+        .shadow(
+            color: Color.indigo.opacity(isHovering ? 0.14 : 0.07),
+            radius: isHovering ? 14 : 8,
+            x: 0,
+            y: isHovering ? 6 : 3
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .pointingHandCursor()
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHovering = hovering
+            }
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width < 680
+        } action: { compact in
+            if compact != isCompactBanner {
+                isCompactBanner = compact
+            }
+        }
+        .onTapGesture {
+            onSelect()
+        }
+    }
+
+    private func cpuTile(_ snapshot: MetricSnapshot) -> some View {
+        let cpuColor = MetricPalette.usageColor(snapshot.cpu.totalPercent, warning: 70, critical: 85, normal: .indigo)
+        let sparkPoints = server.history.suffix(36).map(\.cpuTotal)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("CPU")
+                    .font(AppTypography.microBadge.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(MetricFormatters.formatPercent(snapshot.cpu.totalPercent))
+                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(cpuColor)
+            }
+            if sparkPoints.count >= 2 {
+                LightweightSparklineView(values: sparkPoints, maxValue: 100, color: cpuColor)
+                    .frame(height: 22)
+            } else {
+                CapsuleProgressBar(ratio: snapshot.cpu.totalPercent / 100.0, tint: cpuColor, height: 5.5)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func memoryTile(_ snapshot: MetricSnapshot) -> some View {
+        let memColor = MetricPalette.usageColor(snapshot.memory.usedPercent, warning: 75, critical: 90, normal: .blue)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("内存")
+                    .font(AppTypography.microBadge.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0))
+                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(memColor)
+            }
+            CapsuleProgressBar(ratio: snapshot.memory.usedPercent / 100.0, tint: memColor, height: 5.5)
+            Text("\(formatBytes(snapshot.memory.usedBytes)) / \(formatBytes(snapshot.memory.totalBytes))")
+                .font(AppTypography.codeMeta)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func gpuTile(_ snapshot: MetricSnapshot) -> some View {
+        let gpuPct = snapshot.gpus.maxUtilizationPercent ?? 0
+        let gpuColor = MetricPalette.usageColor(gpuPct, warning: 70, critical: 88, normal: .teal)
+        let gpuName = snapshot.gpus.devices.first?.name ?? "GPU"
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("GPU")
+                    .font(AppTypography.microBadge.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(MetricFormatters.formatPercent(gpuPct, decimals: 0))
+                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(gpuColor)
+            }
+            CapsuleProgressBar(ratio: gpuPct / 100.0, tint: gpuColor, height: 5.5, useGradient: true)
+            Text(gpuName)
+                .font(AppTypography.codeMeta)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func networkDiskTile(_ snapshot: MetricSnapshot) -> some View {
+        let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+        let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+        let rootDisk = snapshot.diskMounts.first(where: { $0.mountPoint == "/" })
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("↓ \(MetricFormatters.formatSpeed(rx, unit: settings.speedUnit))")
+                    .foregroundStyle(.blue)
+                Text("↑ \(MetricFormatters.formatSpeed(tx, unit: settings.speedUnit))")
+                    .foregroundStyle(.green)
+            }
+            .font(AppTypography.codeMeta)
+            .monospacedDigit()
+            .lineLimit(1)
+
+            HStack(spacing: 8) {
+                if let disk = rootDisk {
+                    Text("磁盘 \(MetricFormatters.formatPercent(disk.usedPercent, decimals: 0))")
+                        .foregroundStyle(.secondary)
+                }
+                Text("进程 \(MetricFormatters.formatCount(snapshot.processSummary.totalProcesses))")
+                    .foregroundStyle(.secondary)
+            }
+            .font(AppTypography.microBadge)
+            .monospacedDigit()
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

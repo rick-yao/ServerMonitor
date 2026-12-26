@@ -460,7 +460,15 @@ final class AppKitMenuBarPopoverController: NSViewController {
         nameLabel.lineBreakMode = .byTruncatingTail
 
         var trailingViews: [NSView] = []
-        if server.connectionState.isConnected, let latency = server.latestSnapshot?.latencyMs {
+        if server.config.isLocalHost {
+            let localPill = AppKitPillLabel(
+                text: "本机直采",
+                textColor: .systemTeal,
+                fillColor: NSColor.systemTeal.withAlphaComponent(0.14),
+                fixedWidth: 66
+            )
+            trailingViews.append(localPill)
+        } else if server.connectionState.isConnected, let latency = server.latestSnapshot?.latencyMs {
             let pill = AppKitPillLabel(
                 text: formatLatency(latency),
                 textColor: .secondaryLabelColor,

@@ -658,6 +658,145 @@ enum PreviewFixtures {
         return [debianState, ubuntuState, backupState]
     }
 
+    // MARK: - Local Mac Demo Fixture (for `--demo` + `monitorLocalHost` & UI snapshots)
+
+    static let localMacStaticInfo = StaticSystemInfo(
+        hostname: "MacBook-Pro",
+        osName: "macOS",
+        osVersion: "15.4",
+        kernelVersion: "Darwin 24.4.0",
+        architecture: "arm64",
+        cpuModel: "Apple M1",
+        physicalCores: 8,
+        logicalCores: 8,
+        sshTargetHost: "localhost",
+        interfaceIPs: ["192.168.31.108"],
+        hasVnstat: false
+    )
+
+    static func makeLocalMacSnapshot(at timestamp: Date, tick: Int) -> MetricSnapshot {
+        let phase = Double(tick) * 0.14
+        let user = clamp(16.0 + 7.5 * sin(phase), min: 4, max: 60)
+        let sys = clamp(6.5 + 2.5 * cos(phase * 0.7), min: 2, max: 20)
+        let total = clamp(user + sys, min: 5, max: 92)
+        let perCore = (0..<8).map { i in
+            CoreUsage(id: i, usagePercent: clamp(total + 9.0 * sin(phase + Double(i) * 0.6), min: 3, max: 95))
+        }
+        let totalMem: UInt64 = 16 * 1024 * 1024 * 1024
+        let usedMem = UInt64(Double(totalMem) * clamp(0.56 + 0.03 * sin(phase * 0.3), min: 0.4, max: 0.8))
+        let cachedMem = UInt64(Double(totalMem) * 0.22)
+        let gpuUtil = clamp(24.0 + 12.0 * sin(phase * 0.5), min: 2, max: 85)
+
+        return MetricSnapshot(
+            timestamp: timestamp,
+            uptimeSeconds: 3 * 86_400 + 7 * 3_600 + 24 * 60 + Double(tick * 2),
+            latencyMs: nil,
+            cpu: CpuMetrics(
+                totalPercent: total,
+                userPercent: user,
+                systemPercent: sys,
+                iowaitPercent: 0,
+                idlePercent: max(0, 100 - total),
+                load1: 2.18,
+                load5: 1.94,
+                load15: 1.72,
+                perCoreUsage: perCore
+            ),
+            memory: MemoryMetrics(
+                totalBytes: totalMem,
+                usedBytes: usedMem,
+                availableBytes: totalMem - usedMem,
+                cachedBytes: cachedMem,
+                buffersBytes: 0,
+                swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                swapUsedBytes: 512 * 1024 * 1024
+            ),
+            network: NetworkMetrics(
+                interfaces: [
+                    NetworkInterfaceMetrics(
+                        name: "en0",
+                        isVirtual: false,
+                        rxBytesPerSec: 1_850_000 + 620_000 * abs(sin(phase)),
+                        txBytesPerSec: 420_000 + 180_000 * abs(cos(phase)),
+                        bootRxBytes: 42_500_000_000,
+                        bootTxBytes: 11_200_000_000,
+                        sessionRxBytes: 380_000_000,
+                        sessionTxBytes: 94_000_000
+                    )
+                ],
+                vnstat: nil
+            ),
+            diskMounts: [
+                DiskMountMetrics(
+                    device: "/dev/disk3s1s1",
+                    mountPoint: "/",
+                    filesystem: "apfs",
+                    totalBytes: 494_384_795_648,
+                    usedBytes: 268_435_456_000,
+                    availableBytes: 225_949_339_648,
+                    isSystemPseudo: false
+                )
+            ],
+            diskIO: DiskIOMetrics(
+                readBytesPerSec: 14_500_000 + 6_000_000 * abs(sin(phase)),
+                writeBytesPerSec: 4_800_000 + 2_200_000 * abs(cos(phase))
+            ),
+            processSummary: ProcessThreadSummary(
+                totalProcesses: 412,
+                totalThreads: 2_480,
+                runningThreads: 9,
+                blockedThreads: 0
+            ),
+            topProcesses: [
+                ProcessEntry(pid: 649, command: "WindowServer", user: "_windowserver", threadCount: 16, cpuPercent: 18.4, memoryPercent: 2.1),
+                ProcessEntry(pid: 1420, command: "Xcode", user: "rick", threadCount: 44, cpuPercent: 14.2, memoryPercent: 8.6),
+                ProcessEntry(pid: 2658, command: "ServerMonitor", user: "rick", threadCount: 8, cpuPercent: 1.2, memoryPercent: 0.4)
+            ],
+            containers: .unavailable,
+            gpus: GPUSummary(devices: [
+                GPUDeviceMetrics(
+                    id: "iokit-gpu-0",
+                    cardName: "gpu0",
+                    name: "Apple M1",
+                    vendor: .apple,
+                    kind: .integrated,
+                    driver: "AGXMetal",
+                    utilizationPercent: gpuUtil,
+                    engines: [
+                        GPUEngineMetric(id: "rcs", name: "3D / 渲染", utilizationPercent: gpuUtil),
+                        GPUEngineMetric(id: "ccs", name: "Tiler / 几何", utilizationPercent: max(0, gpuUtil - 4))
+                    ],
+                    memoryUsedBytes: 420 * 1024 * 1024,
+                    memoryTotalBytes: nil,
+                    memoryIsShared: true,
+                    telemetrySource: .iokit,
+                    telemetryNote: "Apple 统一内存架构"
+                )
+            ])
+        )
+    }
+
+    @MainActor
+    static func makeLocalMacRuntimeState(now: Date = Date()) -> ServerRuntimeState {
+        var history = RingBuffer<TimeSeriesPoint>(capacity: RingBuffer<TimeSeriesPoint>.defaultCapacity)
+        var latest: MetricSnapshot?
+        for idx in 0..<180 {
+            let t = now.addingTimeInterval(Double(idx - 179) * 2)
+            let snap = makeLocalMacSnapshot(at: t, tick: idx)
+            history.append(snap.toTimeSeriesPoint())
+            latest = snap
+        }
+        return ServerRuntimeState(
+            config: ServerConfig.makeLocalHostConfig(customName: "本机 Mac"),
+            connectionState: .connected,
+            staticInfo: localMacStaticInfo,
+            latestSnapshot: latest,
+            history: history,
+            lastUpdated: now,
+            isVisibleInDetail: false
+        )
+    }
+
     // MARK: - Sample Host Key Challenge & SSH Config Entries
 
     static let sampleHostKeyChallenge = HostKeyChallenge(

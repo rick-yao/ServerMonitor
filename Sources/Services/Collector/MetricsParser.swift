@@ -2691,7 +2691,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                     telemetrySource: .amdSysfs
                 ))
 
-            case .nvidia, .other:
+            case .nvidia, .apple, .other:
                 // NVIDIA without nvidia-smi (e.g. nouveau) or other real DRM device
                 devices.append(GPUDeviceMetrics(
                     id: dev.slot,

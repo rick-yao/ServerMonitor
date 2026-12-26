@@ -114,13 +114,23 @@ struct BasicInfoHeaderView: View {
                         text: cpuSummaryText,
                         copyValue: cpuSummaryText == "--" ? nil : cpuSummaryText
                     )
-                    inlineMeta(
-                        id: "ssh",
-                        icon: "terminal",
-                        label: "SSH",
-                        text: sshTargetDisplay,
-                        copyValue: runtime.config.displayAddress
-                    )
+                    if runtime.config.isLocalHost {
+                        inlineMeta(
+                            id: "source",
+                            icon: "laptopcomputer",
+                            label: "采集",
+                            text: "macOS 本地系统接口（免 SSH）",
+                            copyValue: nil
+                        )
+                    } else {
+                        inlineMeta(
+                            id: "ssh",
+                            icon: "terminal",
+                            label: "SSH",
+                            text: sshTargetDisplay,
+                            copyValue: runtime.config.displayAddress
+                        )
+                    }
                     inlineMeta(
                         id: "ip",
                         icon: "network",
@@ -174,6 +184,23 @@ struct BasicInfoHeaderView: View {
 
     private var identityHeaderGroup: some View {
         HStack(alignment: .center, spacing: 8) {
+            if runtime.config.isLocalHost {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.indigo, Color.teal],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 24, height: 24)
+                    Image(systemName: "laptopcomputer")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+
             copyableChip(id: "name", copyValue: runtime.config.name) { _ in
                 Text(runtime.config.name)
                     .font(AppTypography.pageTitle)
@@ -181,19 +208,30 @@ struct BasicInfoHeaderView: View {
                     .lineLimit(1)
             }
 
-            copyableChip(id: "group", copyValue: runtime.config.displayGroup) { isCopied in
-                Text(runtime.config.displayGroup)
-                    .font(AppTypography.microBadge)
-                    .foregroundStyle(isCopied ? Color.green : Color.secondary)
+            if runtime.config.isLocalHost {
+                Text("本机 · 固定")
+                    .font(AppTypography.microBadge.weight(.semibold))
+                    .foregroundStyle(Color.indigo)
                     .lineLimit(1)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(
-                        (isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)),
-                        in: Capsule()
-                    )
+                    .background(Color.indigo.opacity(0.13), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                copyableChip(id: "group", copyValue: runtime.config.displayGroup) { isCopied in
+                    Text(runtime.config.displayGroup)
+                        .font(AppTypography.microBadge)
+                        .foregroundStyle(isCopied ? Color.green : Color.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            (isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)),
+                            in: Capsule()
+                        )
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .fixedSize(horizontal: true, vertical: false)
 
             statusPill
                 .fixedSize(horizontal: true, vertical: false)
@@ -230,11 +268,11 @@ struct BasicInfoHeaderView: View {
                     Button {
                         store.reconnectServer(id: runtime.id)
                     } label: {
-                        Label("重连", systemImage: "arrow.clockwise")
+                        Label(runtime.config.isLocalHost ? "刷新" : "重连", systemImage: "arrow.clockwise")
                     }
                     .liquidGlassButton()
                     .controlSize(.small)
-                    .help("重新建立到此服务器的 SSH 监控会话")
+                    .help(runtime.config.isLocalHost ? "重新初始化本机指标采样" : "重新建立到此服务器的 SSH 监控会话")
                 }
             }
         }
@@ -243,14 +281,14 @@ struct BasicInfoHeaderView: View {
     private var statusPill: some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(statusColor)
+                .fill(runtime.config.isLocalHost ? Color.teal : statusColor)
                 .frame(width: 7, height: 7)
 
-            Text(runtime.connectionState.statusLabel)
+            Text(runtime.config.isLocalHost ? "本地直采" : runtime.connectionState.statusLabel)
                 .font(AppTypography.pillValue)
                 .monospacedDigit()
 
-            if runtime.connectionState.isConnected, let latency = snapshot?.latencyMs {
+            if !runtime.config.isLocalHost, runtime.connectionState.isConnected, let latency = snapshot?.latencyMs {
                 Text("·")
                     .foregroundStyle(.tertiary)
                 Text(formatLatency(latency))
@@ -261,7 +299,7 @@ struct BasicInfoHeaderView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .liquidGlassCapsule(tint: statusColor.opacity(0.16))
+        .liquidGlassCapsule(tint: (runtime.config.isLocalHost ? Color.teal : statusColor).opacity(0.16))
     }
 
     @ViewBuilder

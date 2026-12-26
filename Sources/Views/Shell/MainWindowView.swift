@@ -87,6 +87,18 @@ struct MainWindowView<DetailContent: View>: View {
         )
     }
 
+    private var filteredLocalHost: ServerRuntimeState? {
+        guard let local = store.localHostServer else { return nil }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return local }
+        let matches = local.config.name.localizedStandardContains(query)
+            || "本机".localizedStandardContains(query)
+            || "macos".localizedStandardContains(query)
+            || (local.staticInfo?.hostname.localizedStandardContains(query) ?? false)
+            || (local.staticInfo?.cpuModel.localizedStandardContains(query) ?? false)
+        return matches ? local : nil
+    }
+
     private var filteredGroupedServers: [(group: String, servers: [ServerRuntimeState])] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
@@ -164,7 +176,48 @@ struct MainWindowView<DetailContent: View>: View {
                     )
             }
 
-            if filteredGroupedServers.isEmpty && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let local = filteredLocalHost {
+                Section {
+                    LocalHostSidebarRow(
+                        server: local,
+                        settings: store.settings,
+                        isPinned: store.isServerPinned(local.id)
+                    )
+                    .tag(SidebarSelection.server(local.id))
+                    .contentShape(Rectangle())
+                    .pointingHandCursor()
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            store.selectSidebarItem(.server(local.id))
+                        }
+                    )
+                    .contextMenu {
+                        ServerContextMenuContent(
+                            server: local,
+                            store: store,
+                            onRequestDelete: { _ in },
+                            onOpenSettings: onOpenSettings
+                        )
+                    }
+                } header: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "laptopcomputer")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color.indigo)
+                        Text("本机监控")
+                            .foregroundStyle(Color.indigo)
+                        Spacer()
+                        Text("固定")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.indigo.opacity(0.85))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.indigo.opacity(0.11), in: Capsule())
+                    }
+                }
+            }
+
+            if filteredLocalHost == nil && filteredGroupedServers.isEmpty && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.title3)
@@ -359,6 +412,93 @@ struct MainWindowView<DetailContent: View>: View {
             .pointingHandCursor()
             .help("添加新服务器")
         }
+    }
+}
+
+// MARK: - Local Host Sidebar Row (Isolated & Distinct Style)
+
+private struct LocalHostSidebarRow: View {
+    let server: ServerRuntimeState
+    let settings: AppSettings
+    let isPinned: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.indigo, Color.teal],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 26, height: 26)
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 5) {
+                    Text(server.config.name)
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text("本机")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.indigo)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(Color.indigo.opacity(0.13), in: Capsule())
+
+                    if isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.indigo)
+                    }
+                }
+
+                Text(compactSummary)
+                    .font(AppTypography.codeMeta.weight(.regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.indigo.opacity(0.085), Color.teal.opacity(0.055)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.indigo.opacity(0.22), lineWidth: 0.75)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private var compactSummary: String {
+        guard let snapshot = server.latestSnapshot else {
+            return "本地直采中…"
+        }
+        let cpu = MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 0)
+        let mem = MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0)
+        if let gpu = snapshot.gpus.maxUtilizationPercent {
+            let gpuStr = MetricFormatters.formatPercent(gpu, decimals: 0)
+            return "CPU \(cpu) · 内存 \(mem) · GPU \(gpuStr)"
+        }
+        let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
+        return "CPU \(cpu) · 内存 \(mem) · ↓\(MetricFormatters.formatSpeed(rx, unit: settings.speedUnit))"
     }
 }
 
