@@ -132,16 +132,17 @@ struct NetworkModuleView: View {
     private func speedPill(label: String, color: Color, value: String) -> some View {
         HStack(spacing: 6) {
             Text(label)
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.fieldLabel.weight(.semibold))
                 .foregroundStyle(color)
             Spacer(minLength: 2)
             Text(value)
-                .font(.subheadline.weight(.semibold))
+                .font(AppTypography.kpiSpeed)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5.5)
         .frame(maxWidth: .infinity)
         .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
@@ -193,9 +194,9 @@ struct NetworkModuleView: View {
     }
 
     private func trafficTile(title: String, rxText: String, txText: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 9.5, weight: .medium))
+                .font(AppTypography.microBadge)
                 .foregroundStyle(.secondary)
             HStack(spacing: 4) {
                 Text("↓\(rxText)")
@@ -204,12 +205,12 @@ struct NetworkModuleView: View {
                 Text("↑\(txText)")
                     .foregroundStyle(.green)
             }
-            .font(.caption2.weight(.semibold))
+            .font(AppTypography.codeMeta)
             .monospacedDigit()
             .lineLimit(1)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4.5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
@@ -245,26 +246,26 @@ struct NetworkModuleView: View {
                         HStack(spacing: 6) {
                             HStack(spacing: 4) {
                                 Text(iface.name)
-                                    .font(.caption2.weight(.medium))
+                                    .font(AppTypography.rowPrimary)
                                     .lineLimit(1)
                                 if iface.isVirtual {
                                     Text("虚")
-                                        .font(.system(size: 8.5, weight: .medium))
+                                        .font(.system(size: 9, weight: .medium))
                                         .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 3)
+                                        .padding(.horizontal, 3.5)
                                         .background(Color.primary.opacity(0.07), in: Capsule())
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                             Text("↓\(formatSpeed(iface.rxBytesPerSec, unit: speedUnit))")
-                                .font(.caption2)
+                                .font(AppTypography.codeMeta)
                                 .foregroundStyle(.blue)
                                 .monospacedDigit()
                                 .lineLimit(1)
 
                             Text("↑\(formatSpeed(iface.txBytesPerSec, unit: speedUnit))")
-                                .font(.caption2)
+                                .font(AppTypography.codeMeta)
                                 .foregroundStyle(.green)
                                 .monospacedDigit()
                                 .lineLimit(1)

@@ -303,7 +303,8 @@ struct ContainerModuleView: View {
                 .frame(width: 145, alignment: .leading)
 
             Text("端口")
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.tableHeader)
+                .tracking(0.3)
                 .foregroundStyle(.secondary)
                 .frame(width: 120, alignment: .leading)
 
@@ -330,7 +331,8 @@ struct ContainerModuleView: View {
                     sortChevron
                 }
                 Text(label)
-                    .font(.caption2.weight(.semibold))
+                    .font(AppTypography.tableHeader)
+                    .tracking(0.3)
                     .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
                 if alignment == .leading, isActive {
                     sortChevron
@@ -358,15 +360,16 @@ struct ContainerModuleView: View {
                     .frame(width: 6.5, height: 6.5)
 
                 Text(container.name)
-                    .font(.caption2.weight(.medium))
+                    .font(AppTypography.rowPrimary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if let health = container.healthBadge {
                     Text(health == "healthy" ? "健康" : (health == "unhealthy" ? "异常" : "启动中"))
-                        .font(.system(size: 9, weight: .medium))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(health == "healthy" ? .green : (health == "unhealthy" ? .red : .orange))
-                        .padding(.horizontal, 4.5)
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(
                             (health == "healthy" ? Color.green : (health == "unhealthy" ? Color.red : Color.orange))
@@ -379,7 +382,7 @@ struct ContainerModuleView: View {
             .help("ID: \(container.id)\n名称: \(container.name)\n状态: \(container.statusText)")
 
             Text(container.image)
-                .font(.caption2)
+                .font(AppTypography.rowSecondary)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -387,15 +390,15 @@ struct ContainerModuleView: View {
                 .help(container.image)
 
             Text(container.statusText.isEmpty ? container.state.label : container.statusText)
-                .font(.caption2)
-                .foregroundStyle(container.state.isRunning ? .primary : .secondary)
+                .font(AppTypography.rowSecondary)
+                .foregroundStyle(container.state.isRunning ? Color.primary.opacity(0.9) : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: 145, alignment: .leading)
                 .help(container.statusText)
 
             Text(container.compactPorts)
-                .font(.caption2.monospacedDigit())
+                .font(AppTypography.codeMeta)
                 .foregroundStyle(container.compactPorts == "--" ? .tertiary : .secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -404,33 +407,33 @@ struct ContainerModuleView: View {
 
             if let cpu = container.cpuPercent {
                 Text(formatPercent(cpu))
-                    .font(.caption2.weight(cpu >= 30 ? .semibold : .regular))
+                    .font(cpu >= 30 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                     .foregroundStyle(cpuValueColor(cpu))
                     .monospacedDigit()
                     .frame(width: 58, alignment: .trailing)
             } else {
                 Text("--")
-                    .font(.caption2)
+                    .font(AppTypography.metricValue)
                     .foregroundStyle(.tertiary)
                     .frame(width: 58, alignment: .trailing)
             }
 
             if let memBytes = container.memoryUsedBytes {
                 Text(formatBytes(memBytes))
-                    .font(.caption2.weight((container.memoryPercent ?? 0) >= 20 ? .semibold : .regular))
+                    .font((container.memoryPercent ?? 0) >= 20 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                     .foregroundStyle(memoryValueColor(container.memoryPercent ?? 0))
                     .monospacedDigit()
                     .frame(width: 82, alignment: .trailing)
                     .help(memoryTooltip(for: container))
             } else {
                 Text("--")
-                    .font(.caption2)
+                    .font(AppTypography.metricValue)
                     .foregroundStyle(.tertiary)
                     .frame(width: 82, alignment: .trailing)
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
         .background(
             isHovered
                 ? Color.accentColor.opacity(0.09)

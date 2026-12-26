@@ -13,7 +13,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
     private let onTogglePin: (UUID) -> Void
     private let onQuit: () -> Void
 
-    private let popoverWidth: CGFloat = 336
+    private let popoverWidth: CGFloat = 348
     private let rootStack = NSStackView()
     private let onlineCountLabel = NSTextField(labelWithString: "")
     private let demoBadge = AppKitPillLabel(
@@ -182,13 +182,13 @@ final class AppKitMenuBarPopoverController: NSViewController {
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = NSTextField(labelWithString: "ServerMonitor")
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.font = AppKitTypography.popoverAppTitle
         titleLabel.textColor = .labelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         demoBadge.translatesAutoresizingMaskIntoConstraints = false
 
-        onlineCountLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        onlineCountLabel.font = AppKitTypography.popoverBadge
         onlineCountLabel.textColor = .secondaryLabelColor
         onlineCountLabel.alignment = .right
         onlineCountLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -432,7 +432,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let dot = AppKitStatusDot(color: connectionColor(server.connectionState), size: 7)
 
         let nameLabel = NSTextField(labelWithString: server.config.name)
-        nameLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        nameLabel.font = AppKitTypography.popoverHostTitle
         nameLabel.textColor = .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
 
@@ -470,7 +470,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
             metaParts.append("运行 \(formatUptime(snapshot.uptimeSeconds))")
         }
         let metaLabel = NSTextField(labelWithString: metaParts.joined(separator: " · "))
-        metaLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        metaLabel.font = AppKitTypography.popoverHostMeta
         metaLabel.textColor = .secondaryLabelColor
         metaLabel.lineBreakMode = .byTruncatingTail
 
@@ -494,11 +494,11 @@ final class AppKitMenuBarPopoverController: NSViewController {
         box.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = .systemFont(ofSize: 11, weight: .medium)
-        titleLbl.textColor = .secondaryLabelColor
+        titleLbl.font = AppKitTypography.popoverSectionTitle
+        titleLbl.textColor = .labelColor
 
         let pctLbl = NSTextField(labelWithString: formatPercent(percent, decimals: 1))
-        pctLbl.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        pctLbl.font = AppKitTypography.popoverKPI
         pctLbl.textColor = tint
         pctLbl.alignment = .right
 
@@ -773,23 +773,23 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let dot = AppKitStatusDot(color: containerDotColor(container), size: 5.5)
 
         let name = NSTextField(labelWithString: container.name)
-        name.font = .systemFont(ofSize: 10.5, weight: .medium)
+        name.font = AppKitTypography.popoverRowPrimary
         name.textColor = .labelColor
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // Fixed-width right-aligned trailing columns so numbers never shift horizontally!
         let cpuLabel = NSTextField(labelWithString: "")
-        cpuLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        cpuLabel.font = AppKitTypography.popoverRowMetric
         cpuLabel.alignment = .right
         cpuLabel.translatesAutoresizingMaskIntoConstraints = false
-        cpuLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        cpuLabel.widthAnchor.constraint(equalToConstant: 48).isActive = true
 
         let memLabel = NSTextField(labelWithString: "")
-        memLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        memLabel.font = AppKitTypography.popoverRowMetric
         memLabel.alignment = .right
         memLabel.translatesAutoresizingMaskIntoConstraints = false
-        memLabel.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        memLabel.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
         if container.state.isRunning {
             if let cpu = container.cpuPercent {
@@ -825,17 +825,17 @@ final class AppKitMenuBarPopoverController: NSViewController {
     private func makeSectionMiniTitle(symbol: String, text: String) -> NSView {
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .medium))
-        icon.contentTintColor = .secondaryLabelColor
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        icon.contentTintColor = .controlAccentColor
 
         let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 10, weight: .semibold)
-        label.textColor = .secondaryLabelColor
+        label.font = AppKitTypography.popoverSectionTitle
+        label.textColor = .labelColor
 
         let row = NSStackView(views: [icon, label])
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 4
+        row.spacing = 5
         return row
     }
 
@@ -852,7 +852,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         }
 
         let keyLabel = NSTextField(labelWithString: label)
-        keyLabel.font = .systemFont(ofSize: 10.5)
+        keyLabel.font = AppKitTypography.popoverLabel
         keyLabel.textColor = .secondaryLabelColor
         keyLabel.lineBreakMode = .byTruncatingTail
         views.append(keyLabel)
@@ -860,7 +860,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         views.append(NSView())
 
         let valLabel = NSTextField(labelWithString: value)
-        valLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: valueWeight)
+        valLabel.font = valueWeight == .semibold ? AppKitTypography.popoverValueStrong : AppKitTypography.popoverValue
         valLabel.textColor = valueColor
         valLabel.alignment = .right
         valLabel.setContentCompressionResistancePriority(.required, for: .horizontal)

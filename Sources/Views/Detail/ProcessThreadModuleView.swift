@@ -143,7 +143,8 @@ struct ProcessThreadModuleView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Text("用户")
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.tableHeader)
+                .tracking(0.3)
                 .foregroundStyle(.secondary)
                 .frame(width: 68, alignment: .leading)
 
@@ -173,7 +174,8 @@ struct ProcessThreadModuleView: View {
                     sortChevron
                 }
                 Text(label)
-                    .font(.caption2.weight(.semibold))
+                    .font(AppTypography.tableHeader)
+                    .tracking(0.3)
                     .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
                 if alignment == .leading, isActive {
                     sortChevron
@@ -195,45 +197,46 @@ struct ProcessThreadModuleView: View {
 
         return HStack(spacing: 8) {
             Text("\(proc.pid)")
-                .font(.caption2)
+                .font(AppTypography.codeMeta)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .frame(width: 56, alignment: .leading)
 
             Text(proc.command)
-                .font(.caption2.weight(.medium))
+                .font(AppTypography.rowPrimary)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(proc.command)
 
             Text(proc.user)
-                .font(.caption2)
+                .font(AppTypography.rowSecondary)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: 68, alignment: .leading)
 
             Text(formatCount(proc.threadCount))
-                .font(.caption2)
+                .font(AppTypography.metricValue)
                 .foregroundStyle(proc.threadCount >= 50 ? Color.purple : Color.primary)
                 .monospacedDigit()
                 .frame(width: 48, alignment: .trailing)
 
             Text(formatPercent(proc.cpuPercent))
-                .font(.caption2.weight(proc.cpuPercent >= 20 ? .semibold : .regular))
+                .font(proc.cpuPercent >= 20 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                 .foregroundStyle(cpuValueColor(proc.cpuPercent))
                 .monospacedDigit()
                 .frame(width: 60, alignment: .trailing)
 
             Text(formatPercent(proc.memoryPercent))
-                .font(.caption2.weight(proc.memoryPercent >= 15 ? .semibold : .regular))
+                .font(proc.memoryPercent >= 15 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                 .foregroundStyle(memoryValueColor(proc.memoryPercent))
                 .monospacedDigit()
                 .frame(width: 56, alignment: .trailing)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
+        .padding(.vertical, 4.5)
         .background(
             isHovered
                 ? Color.accentColor.opacity(0.09)

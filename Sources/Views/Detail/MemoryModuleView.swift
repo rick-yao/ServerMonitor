@@ -41,27 +41,32 @@ struct MemoryModuleView: View {
             VStack(alignment: .leading, spacing: 9) {
                 DetailSectionHeader(title: "内存与 Swap", systemImage: "memorychip") {
                     Text("\(formatBytes(memory.usedBytes)) / \(formatBytes(memory.totalBytes))")
-                        .font(.caption2.weight(.semibold))
+                        .font(AppTypography.pillValue)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(formatPercent(memory.usedPercent))
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
+                        .font(AppTypography.kpiHero)
                         .foregroundStyle(usedAccentColor)
                         .monospacedDigit()
 
                     Text("已用")
-                        .font(.caption2)
+                        .font(AppTypography.fieldLabel)
                         .foregroundStyle(.secondary)
 
                     Spacer()
 
-                    Text("可用 \(formatBytes(memory.availableBytes))")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    HStack(spacing: 4) {
+                        Text("可用")
+                            .font(AppTypography.fieldLabel)
+                            .foregroundStyle(.secondary)
+                        Text(formatBytes(memory.availableBytes))
+                            .font(AppTypography.metricValueStrong)
+                            .foregroundStyle(.primary)
+                            .monospacedDigit()
+                    }
                 }
 
                 stackedMemoryBar
@@ -149,20 +154,21 @@ struct MemoryModuleView: View {
     }
 
     private func memoryStatRow(color: Color, title: String, value: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Circle()
                 .fill(color)
                 .frame(width: 6, height: 6)
             Text(title)
-                .font(.caption2)
+                .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 2)
             Text(value)
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.metricValueStrong)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 

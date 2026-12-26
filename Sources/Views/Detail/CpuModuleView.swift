@@ -24,11 +24,11 @@ struct CpuModuleView: View {
             VStack(alignment: .leading, spacing: 9) {
                 DetailSectionHeader(title: "CPU 与负载", systemImage: "cpu") {
                     Text("Load \(MetricFormatters.formatLoadAverage(cpu.load1, cpu.load5, cpu.load15))")
-                        .font(.caption2.weight(.semibold))
+                        .font(AppTypography.pillValue)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 2.5)
                         .background(Color.primary.opacity(0.055), in: Capsule())
                         .help("Load Average (1m / 5m / 15m)")
                 }
@@ -36,20 +36,20 @@ struct CpuModuleView: View {
                 // Headline total + compact breakdown strip
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(formatPercent(cpu.totalPercent))
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
+                        .font(AppTypography.kpiHero)
                         .foregroundStyle(totalUsageColor)
                         .monospacedDigit()
 
                     if let info = staticInfo {
                         Text(info.coreSummary)
-                            .font(.caption2)
+                            .font(AppTypography.fieldLabel)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
 
                     Spacer(minLength: 4)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         compactStat(color: .cyan, label: "用", value: formatPercent(cpu.userPercent))
                         compactStat(color: .orange, label: "系", value: formatPercent(cpu.systemPercent))
                         compactStat(color: .purple, label: "IO", value: formatPercent(cpu.iowaitPercent))
@@ -69,12 +69,13 @@ struct CpuModuleView: View {
         HStack(spacing: 3) {
             Circle()
                 .fill(color)
-                .frame(width: 5, height: 5)
+                .frame(width: 5.5, height: 5.5)
             Text(label)
-                .font(.caption2)
+                .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.caption2.weight(.medium))
+                .font(AppTypography.codeMeta)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
         }
     }
@@ -143,13 +144,13 @@ struct CpuModuleView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("分核负载（\(cpu.perCoreUsage.count) 核）")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(AppTypography.subsectionTitle)
+                    .foregroundStyle(.primary.opacity(0.8))
                     .monospacedDigit()
                 Spacer()
                 Text("空闲 \(formatPercent(cpu.idlePercent))")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(AppTypography.codeMeta)
+                    .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
 

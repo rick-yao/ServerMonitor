@@ -409,10 +409,11 @@ private struct SidebarServerRow: View {
         HStack(alignment: .center, spacing: 8) {
             ConnectionStatusDot(state: server.connectionState, size: 8)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 4) {
                     Text(server.config.name)
-                        .font(.subheadline.weight(.medium))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     if isPinned {
                         Image(systemName: "pin.fill")
@@ -422,8 +423,7 @@ private struct SidebarServerRow: View {
                 }
 
                 Text(compactSummary)
-                    .font(.caption2)
-                    .monospacedDigit()
+                    .font(AppTypography.pillValue.weight(.regular))
                     .foregroundStyle(summaryColor)
                     .lineLimit(1)
                     .truncationMode(.tail)

@@ -64,16 +64,17 @@ struct BasicInfoHeaderView: View {
         DetailCardContainer(padding: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 // Row 1: Identity + status + primary system badges + controls
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 9) {
                     Text(runtime.config.name)
-                        .font(.headline.weight(.semibold))
+                        .font(AppTypography.pageTitle)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
 
                     Text(runtime.config.displayGroup)
-                        .font(.caption2.weight(.medium))
+                        .font(AppTypography.microBadge)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
                         .background(Color.primary.opacity(0.06), in: Capsule())
 
                     statusPill
@@ -178,16 +179,16 @@ struct BasicInfoHeaderView: View {
     private func inlineMeta(icon: String, label: String? = nil, text: String, tooltip: String? = nil) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 10))
+                .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
             if let label {
                 Text(label)
-                    .font(.caption2)
+                    .font(AppTypography.fieldLabel)
                     .foregroundStyle(.secondary)
             }
             Text(text)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.primary.opacity(0.9))
+                .font(AppTypography.codeMeta)
+                .foregroundStyle(.primary.opacity(0.92))
                 .monospacedDigit()
                 .lineLimit(1)
                 .truncationMode(.middle)

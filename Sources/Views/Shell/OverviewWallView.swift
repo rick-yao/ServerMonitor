@@ -358,11 +358,12 @@ private struct ServerOverviewCard: View {
                 ConnectionStatusDot(state: server.connectionState, size: 8)
 
                 Text(server.config.name)
-                    .font(.headline)
+                    .font(AppTypography.cardHostTitle)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text(server.config.displayGroup)
-                    .font(.caption2.weight(.medium))
+                    .font(AppTypography.microBadge)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -438,19 +439,21 @@ private struct ServerOverviewCard: View {
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("CPU")
-                        .font(.caption)
+                        .font(AppTypography.fieldLabel)
                         .foregroundStyle(.secondary)
                     if let snapshot = server.latestSnapshot {
                         Text(MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 1))
-                            .font(.title2.weight(.semibold).monospacedDigit())
+                            .font(AppTypography.kpiCard)
+                            .monospacedDigit()
                             .foregroundStyle(usageTint(for: snapshot.cpu.totalPercent))
                     } else {
                         Text("--")
-                            .font(.title2.weight(.semibold).monospacedDigit())
+                            .font(AppTypography.kpiCard)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(width: 82, alignment: .leading)
+                .frame(width: 88, alignment: .leading)
 
                 cpuSparkline
                     .frame(height: 38)
@@ -460,18 +463,18 @@ private struct ServerOverviewCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("内存")
-                        .font(.caption)
+                        .font(AppTypography.fieldLabel)
                         .foregroundStyle(.secondary)
                     Spacer()
                     if let snapshot = server.latestSnapshot {
                         Text(
                             "\(MetricFormatters.formatBytes(snapshot.memory.usedBytes)) / \(MetricFormatters.formatBytes(snapshot.memory.totalBytes)) (\(MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0)))"
                         )
-                        .font(.caption.monospacedDigit())
+                        .font(AppTypography.codeMeta)
                         .foregroundStyle(.primary)
                     } else {
                         Text("-- / --")
-                            .font(.caption.monospacedDigit())
+                            .font(AppTypography.codeMeta)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -591,7 +594,7 @@ private struct ServerOverviewCard: View {
                     )
                     .foregroundStyle(.green)
                 }
-                .font(.caption.monospacedDigit())
+                .font(AppTypography.codeMeta)
                 .lineLimit(1)
 
                 Spacer(minLength: 4)
@@ -603,7 +606,7 @@ private struct ServerOverviewCard: View {
                                 .font(.caption2)
                                 .foregroundStyle(snapshot.containers.abnormalCount > 0 ? .orange : .secondary)
                             Text("\(snapshot.containers.runningCount)/\(snapshot.containers.totalCount)")
-                                .font(.caption.monospacedDigit())
+                                .font(AppTypography.codeMeta)
                                 .foregroundStyle(.secondary)
                         }
                         .help("容器运行 \(snapshot.containers.runningCount) / 共 \(snapshot.containers.totalCount)")
@@ -614,7 +617,7 @@ private struct ServerOverviewCard: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Text("线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))")
-                            .font(.caption.monospacedDigit())
+                            .font(AppTypography.codeMeta)
                             .foregroundStyle(.secondary)
                     }
                 }

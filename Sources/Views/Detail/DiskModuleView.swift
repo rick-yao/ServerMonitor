@@ -74,8 +74,8 @@ struct DiskModuleView: View {
         let list = displayedMounts
         return VStack(alignment: .leading, spacing: 5) {
             Text("挂载点（\(list.count)）")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
+                .font(AppTypography.subsectionTitle)
+                .foregroundStyle(.primary.opacity(0.8))
                 .monospacedDigit()
 
             if list.isEmpty {
@@ -104,12 +104,13 @@ struct DiskModuleView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 5) {
                 Text(mount.mountPoint)
-                    .font(.caption.weight(.semibold))
+                    .font(AppTypography.rowPrimary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
                 Text(mount.filesystem)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(AppTypography.microBadge)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
@@ -117,7 +118,7 @@ struct DiskModuleView: View {
 
                 if mount.isSystemPseudo {
                     Text("系统")
-                        .font(.system(size: 9))
+                        .font(AppTypography.microBadge)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
@@ -127,16 +128,16 @@ struct DiskModuleView: View {
                 Spacer(minLength: 4)
 
                 Text("\(formatBytes(mount.usedBytes)) / \(formatBytes(mount.totalBytes))")
-                    .font(.caption2)
+                    .font(AppTypography.codeMeta)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
 
                 Text(formatPercent(mount.usedPercent))
-                    .font(.caption2.weight(.semibold))
+                    .font(AppTypography.metricValueStrong)
                     .foregroundStyle(usageColor)
                     .monospacedDigit()
-                    .frame(width: 40, alignment: .trailing)
+                    .frame(width: 44, alignment: .trailing)
             }
 
             ZStack(alignment: .leading) {
@@ -214,16 +215,17 @@ struct DiskModuleView: View {
     private func ioSpeedPill(label: String, color: Color, speed: String) -> some View {
         HStack(spacing: 6) {
             Text(label)
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.fieldLabel.weight(.semibold))
                 .foregroundStyle(color)
             Spacer(minLength: 2)
             Text(speed)
-                .font(.subheadline.weight(.semibold))
+                .font(AppTypography.kpiSpeed)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5.5)
         .frame(maxWidth: .infinity)
         .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
