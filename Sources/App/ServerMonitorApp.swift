@@ -1,10 +1,18 @@
 import AppKit
+import CoreServices
 import SwiftUI
 
-/// Bridges macOS window-close lifecycle, Dock visibility, app hide/unhide,
-/// termination cleanup, and system sleep/wake notifications into `MonitorStore`.
+/// Bridges macOS launch-at-login silent startup, window-close lifecycle, Dock visibility,
+/// app hide/unhide, termination cleanup, and system sleep/wake notifications into `MonitorStore`.
 final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
+    @MainActor static weak var initialStore: MonitorStore?
     @MainActor weak var monitorStore: MonitorStore?
+    @MainActor private var openMainWindowAction: (() -> Void)?
+    @MainActor private var pendingOpenMainWindowOnHandlerReady: Bool = false
+    @MainActor private var didFinishLaunching: Bool = false
+    @MainActor private var hasCompletedInitialLaunch: Bool = false
+    @MainActor private var launchedAsLoginItem: Bool = false
+
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var hideObserver: NSObjectProtocol?
@@ -12,12 +20,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         Self.disableSystemAutoFillHeuristics()
+        MainActor.assumeIsolated {
+            if Self.detectCurrentAppleEventIsLoginItem() {
+                launchedAsLoginItem = true
+            }
+        }
     }
 
     static func disableSystemAutoFillHeuristics() {
         UserDefaults.standard.register(defaults: [
             "NSAutoFillHeuristicControllerEnabled": false
         ])
+    }
+
+    @MainActor
+    private static func detectCurrentAppleEventIsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else {
+            return false
+        }
+        guard event.eventID == AEEventID(kAEOpenApplication) else {
+            return false
+        }
+        return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+            == OSType(keyAELaunchedAsLogInItem)
+    }
+
+    @MainActor
+    private static var hasBackgroundLaunchArgument: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--background") || args.contains("--launch-at-login")
+    }
+
+    @MainActor
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -70,6 +106,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             name: NSWindow.willCloseNotification,
             object: nil
         )
+
+        MainActor.assumeIsolated {
+            if monitorStore == nil {
+                monitorStore = Self.initialStore
+            }
+            if Self.detectCurrentAppleEventIsLoginItem() {
+                launchedAsLoginItem = true
+            }
+            didFinishLaunching = true
+            completeInitialLaunchIfReady()
+        }
+    }
+
+    @MainActor
+    func attachStoreAndCompleteLaunchIfNeeded(_ store: MonitorStore) {
+        if monitorStore == nil {
+            monitorStore = store
+        }
+        completeInitialLaunchIfReady()
+    }
+
+    @MainActor
+    func registerOpenMainWindowAction(_ action: @escaping () -> Void) {
+        openMainWindowAction = action
+        if pendingOpenMainWindowOnHandlerReady {
+            pendingOpenMainWindowOnHandlerReady = false
+            requestOpenMainWindow()
+        }
+    }
+
+    @MainActor
+    private func completeInitialLaunchIfReady() {
+        guard didFinishLaunching, !hasCompletedInitialLaunch, let store = monitorStore else {
+            return
+        }
+        hasCompletedInitialLaunch = true
+
+        guard !Self.isRunningUnitTests else {
+            return
+        }
+
+        let hasExplicitDemoSelect = MonitorStore.parseDemoSelectIndex(
+            from: ProcessInfo.processInfo.arguments
+        ) != nil
+        let shouldStartSilentlyInMenuBar =
+            (launchedAsLoginItem || Self.hasBackgroundLaunchArgument)
+            && store.settings.showMenuBarIcon
+            && !hasExplicitDemoSelect
+
+        if shouldStartSilentlyInMenuBar {
+            if NSApp.activationPolicy() != .accessory {
+                NSApp.setActivationPolicy(.accessory)
+            }
+            store.bootstrap(startsHidden: true)
+            for window in NSApp.windows where isRegularAppWindow(window) {
+                window.orderOut(nil)
+            }
+        } else {
+            store.bootstrap(startsHidden: false)
+            requestOpenMainWindow()
+        }
+    }
+
+    @MainActor
+    func requestOpenMainWindow() {
+        ensureRegularActivationPolicyIfNeeded()
+
+        if let existing = NSApp.windows.first(where: { window in
+            window.identifier?.rawValue.hasPrefix("main") == true
+                && window.canBecomeMain
+                && (window.isVisible || window.isMiniaturized)
+        }) {
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
+            existing.makeKeyAndOrderFront(nil)
+            monitorStore?.handleMainWindowDidShow()
+            NSApp.activate()
+            return
+        }
+
+        if let openMainWindowAction {
+            openMainWindowAction()
+            monitorStore?.handleMainWindowDidShow()
+            NSApp.activate()
+            DispatchQueue.main.async {
+                NSApp.activate()
+                if let mainWindow = NSApp.windows.first(where: { window in
+                    window.identifier?.rawValue.hasPrefix("main") == true
+                        && window.canBecomeMain
+                }) {
+                    mainWindow.makeKeyAndOrderFront(nil)
+                }
+            }
+        } else {
+            pendingOpenMainWindowOnHandlerReady = true
+        }
     }
 
     @objc
@@ -134,9 +267,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainActor.assumeIsolated {
-            ensureRegularActivationPolicyIfNeeded()
+            if !flag {
+                requestOpenMainWindow()
+            } else {
+                ensureRegularActivationPolicyIfNeeded()
+                NSApp.activate()
+            }
         }
-        return true
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -189,6 +327,7 @@ struct ServerMonitorApp: App {
             settings: settings,
             initialDemoSelectIndex: demoSelectIndex
         )
+        AppDelegate.initialStore = store
         _store = State(initialValue: store)
     }
 
@@ -199,9 +338,9 @@ struct ServerMonitorApp: App {
             }
             .frame(minWidth: 960, minHeight: 620)
             .onAppear {
-                appDelegate.monitorStore = store
+                appDelegate.attachStoreAndCompleteLaunchIfNeeded(store)
                 appDelegate.ensureRegularActivationPolicyIfNeeded()
-                store.bootstrap()
+                store.bootstrap(startsHidden: false)
                 store.handleMainWindowDidShow()
             }
             .onDisappear {
@@ -210,18 +349,22 @@ struct ServerMonitorApp: App {
             }
         }
         .defaultSize(width: 1240, height: 800)
+        .defaultLaunchBehavior(store.settings.showMenuBarIcon ? .suppressed : .presented)
 
         MenuBarExtra(isInserted: $store.settings.showMenuBarIcon) {
             MenuBarPopoverView(store: store)
         } label: {
-            MenuBarLabelView(store: store)
+            MenuBarLabelView(store: store) { openMainWindow in
+                appDelegate.registerOpenMainWindowAction(openMainWindow)
+                appDelegate.attachStoreAndCompleteLaunchIfNeeded(store)
+            }
         }
         .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView(store: store)
                 .onAppear {
-                    appDelegate.monitorStore = store
+                    appDelegate.attachStoreAndCompleteLaunchIfNeeded(store)
                     appDelegate.ensureRegularActivationPolicyIfNeeded()
                 }
         }

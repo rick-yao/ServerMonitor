@@ -5,9 +5,13 @@ import SwiftUI
 
 struct MenuBarLabelView: View {
     var store: MonitorStore
+    var onReady: ((@escaping () -> Void) -> Void)?
 
-    init(store: MonitorStore) {
+    @Environment(\.openWindow) private var openWindow
+
+    init(store: MonitorStore, onReady: ((@escaping () -> Void) -> Void)? = nil) {
         self.store = store
+        self.onReady = onReady
     }
 
     var body: some View {
@@ -16,6 +20,11 @@ struct MenuBarLabelView: View {
             if !store.menuBarStatusText.isEmpty {
                 Text(store.menuBarStatusText)
                     .monospacedDigit()
+            }
+        }
+        .onAppear {
+            onReady? {
+                openWindow(id: "main")
             }
         }
     }

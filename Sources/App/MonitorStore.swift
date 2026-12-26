@@ -64,6 +64,7 @@ final class MonitorStore {
     @ObservationIgnored private var demoTickTask: Task<Void, Never>?
     @ObservationIgnored private var demoTickCount: Int = 450
     @ObservationIgnored private var hasBootstrapped: Bool = false
+    @ObservationIgnored private var hasConnectedInitialEnabledServers: Bool = false
     @ObservationIgnored private let initialDemoSelectIndex: Int?
     @ObservationIgnored private var isMainWindowVisible: Bool = true
     @ObservationIgnored private var isSystemSleeping: Bool = false
@@ -217,17 +218,33 @@ final class MonitorStore {
         services.launchAtLoginManager.openSystemSettingsLoginItems()
     }
 
-    func bootstrap() {
+    func bootstrap(startsHidden: Bool = false) {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        isMainWindowVisible = !startsHidden
 
         if settings.demoModeEnabled {
-            activateDemoMode(applyInitialSelection: true)
+            activateDemoMode(applyInitialSelection: !startsHidden)
+            if startsHidden {
+                handleMainWindowDidHide()
+            }
             return
         }
 
         loadPersistedServers()
-        connectAllEnabled()
+        if startsHidden {
+            hasConnectedInitialEnabledServers = false
+            let keepPinnedAlive = settings.showMenuBarIcon
+                && (settings.pinnedMenuBarMetric != .iconOnly || explicitlyPinnedServer != nil)
+            if keepPinnedAlive,
+               let pinned = pinnedMenuBarServer,
+               pinned.config.isEnabled {
+                connectServer(id: pinned.id)
+            }
+        } else {
+            hasConnectedInitialEnabledServers = true
+            connectAllEnabled()
+        }
     }
 
     // MARK: - Server CRUD
@@ -428,6 +445,7 @@ final class MonitorStore {
 
     func connectAllEnabled() {
         guard !settings.demoModeEnabled else { return }
+        hasConnectedInitialEnabledServers = true
         for server in servers where server.config.isEnabled {
             connectServer(id: server.id)
         }
@@ -599,6 +617,13 @@ final class MonitorStore {
             }
             syncDetailVisibility()
             return
+        }
+
+        if !hasConnectedInitialEnabledServers {
+            hasConnectedInitialEnabledServers = true
+            for server in servers where server.config.isEnabled && activeSessions[server.id] == nil {
+                connectServer(id: server.id)
+            }
         }
 
         for session in activeSessions.values {

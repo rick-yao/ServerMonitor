@@ -67,6 +67,9 @@ struct SettingsView: View {
                         set: { store.setLaunchAtLogin($0) }
                     )
                 )
+                Text("开机自启时默认静默运行，仅在顶部菜单栏显示图标，不弹出主窗口。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 if store.launchAtLoginStatus == .requiresApproval {
                     HStack(spacing: 8) {

@@ -426,4 +426,52 @@ struct MonitorStoreTests {
         #expect(store.launchAtLoginStatus == .disabled)
         #expect(store.launchAtLoginError == nil)
     }
+
+    @Test("Silent login bootstrap loads servers, connects only pinned server, and connects rest on first window open")
+    @MainActor
+    func silentLoginBootstrapBehavior() {
+        final class SpyFactory: SSHSessionFactory, @unchecked Sendable {
+            private let lock = NSLock()
+            private var ids: [UUID] = []
+
+            var connectedServerIDs: [UUID] { lock.withLock { ids } }
+
+            func makeSession(
+                for config: ServerConfig,
+                initialInterval: RefreshInterval,
+                includeProcesses: Bool
+            ) -> any SSHMonitoringSession {
+                lock.withLock { ids.append(config.id) }
+                return StubSSHMonitoringSession(serverId: config.id)
+            }
+        }
+
+        let suiteName = "test.servermonitor.silent.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s1 = ServerConfig(name: "Pinned", host: "10.0.0.1")
+        let s2 = ServerConfig(name: "Secondary", host: "10.0.0.2")
+        let factory = SpyFactory()
+        let services = MonitorServices(
+            configStore: StubServerConfigStore(initialServers: [s1, s2]),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: factory
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        settings.pinnedMenuBarServerID = s1.id
+
+        let store = MonitorStore(services: services, settings: settings)
+        store.bootstrap(startsHidden: true)
+        defer { store.terminateAllSessionsImmediately() }
+
+        #expect(store.servers.count == 2)
+        #expect(factory.connectedServerIDs == [s1.id])
+
+        // Opening the main window connects the remaining enabled server
+        store.handleMainWindowDidShow()
+        #expect(Set(factory.connectedServerIDs) == Set([s1.id, s2.id]))
+    }
 }
