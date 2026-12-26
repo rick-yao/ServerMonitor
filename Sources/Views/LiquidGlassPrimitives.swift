@@ -8,8 +8,20 @@ struct LiquidGlassCanvasBackground: View {
 
     var body: some View {
         ZStack {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                // Lightweight tinted canvas without a redundant full-window NSVisualEffectView
+                // behind 8+ NSGlassEffectView cards, keeping live window resizing smooth at 60fps.
+                Color(nsColor: .windowBackgroundColor)
+                    .opacity(colorScheme == .dark ? 0.92 : 0.96)
+            } else {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+            }
+            #else
             Rectangle()
                 .fill(.ultraThinMaterial)
+            #endif
 
             // Subtle ambient radial depth glow for Liquid Glass refraction
             RadialGradient(

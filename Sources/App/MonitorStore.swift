@@ -144,6 +144,31 @@ final class MonitorStore {
         settings.pinnedMenuBarServerID == id
     }
 
+    /// Reorders `draggedID` to the visual position of `targetID`, synchronizing `sortOrder`
+    /// (and adopting `target`'s group if moved across group boundaries) and persisting to disk.
+    func reorderServer(draggedID: UUID, toPositionOf targetID: UUID) {
+        guard draggedID != targetID else { return }
+        var ordered = groupedServers.flatMap(\.servers)
+        guard let fromIndex = ordered.firstIndex(where: { $0.id == draggedID }),
+              let toIndex = ordered.firstIndex(where: { $0.id == targetID }) else {
+            return
+        }
+
+        let moved = ordered.remove(at: fromIndex)
+        let targetGroup = ordered[min(toIndex, ordered.count - 1)].config.group
+        if moved.config.displayGroup != ordered[min(toIndex, ordered.count - 1)].config.displayGroup {
+            moved.config.group = targetGroup
+        }
+        ordered.insert(moved, at: toIndex)
+
+        for (index, runtime) in ordered.enumerated() {
+            runtime.config.sortOrder = index
+        }
+        servers = ordered
+        rebuildServerIndex()
+        persistServersIfNeeded()
+    }
+
     /// Enforces single-pin semantics: pins `id` (replacing any previously pinned server), or unpins if already pinned.
     func togglePinServer(id: UUID) {
         if settings.pinnedMenuBarServerID == id {

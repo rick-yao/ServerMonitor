@@ -527,4 +527,35 @@ struct MonitorStoreTests {
         #expect(v.shortTag == "v1.0")
         #expect(v.detailedString == "1.0 (Build 1)")
     }
+
+    @MainActor
+    @Test("reorderServer updates sortOrder, preserves persistence, and syncs grouped order")
+    func reorderServerUpdatesSortOrderAndPersists() throws {
+        let suiteName = "test.servermonitor.reorder.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let a = ServerConfig(name: "A", group: "Prod", host: "10.0.0.1", sortOrder: 0)
+        let b = ServerConfig(name: "B", group: "Prod", host: "10.0.0.2", sortOrder: 1)
+        let c = ServerConfig(name: "C", group: "Prod", host: "10.0.0.3", sortOrder: 2)
+        let stubStore = StubServerConfigStore(initialServers: [a, b, c])
+        let services = MonitorServices(
+            configStore: stubStore,
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory()
+        )
+        let store = MonitorStore(services: services, settings: AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"]))
+        store.bootstrap(startsHidden: true)
+        defer { store.terminateAllSessionsImmediately() }
+
+        // Move C to position of A -> order becomes [C, A, B]
+        store.reorderServer(draggedID: c.id, toPositionOf: a.id)
+        let names = store.groupedServers.flatMap(\.servers).map(\.config.name)
+        let persisted = try stubStore.loadServers()
+        #expect(names == ["C", "A", "B"])
+        #expect(persisted.map(\.name) == ["C", "A", "B"])
+        #expect(persisted.map(\.sortOrder) == [0, 1, 2])
+    }
 }

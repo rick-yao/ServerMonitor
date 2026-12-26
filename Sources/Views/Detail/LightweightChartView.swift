@@ -133,68 +133,70 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
 
                     guard history.count >= 2 else { return }
 
-                    // 3. Series area fills & monotone curves
-                    context.drawLayer { layer in
-                        layer.clip(to: Path(plotRect.insetBy(dx: 0, dy: -2)))
-                        for item in series {
-                            let cgPoints = history.map { pt in
-                                CGPoint(
-                                    x: xPosition(for: pt.timestamp, in: plotRect),
-                                    y: yPosition(for: item.value(pt), yMax: yMax, in: plotRect)
-                                )
-                            }
-                            let linePath = Self.makeMonotonePath(points: cgPoints, minY: plotRect.minY, maxY: plotRect.maxY)
+                    // 3. Series area fills & monotone curves (direct clip — zero offscreen drawLayer pass!)
+                    // Cap curve sample count to <= 120 points to keep live window resizing silky smooth.
+                    let sampledHistory = Self.decimate(history, maxPoints: 120)
+                    var clippedContext = context
+                    clippedContext.clip(to: Path(plotRect.insetBy(dx: 0, dy: -2)))
 
-                            if let topOpacity = item.fillTopOpacity,
-                               let first = cgPoints.first,
-                               let last = cgPoints.last {
-                                var areaPath = linePath
-                                areaPath.addLine(to: CGPoint(x: last.x, y: plotRect.maxY))
-                                areaPath.addLine(to: CGPoint(x: first.x, y: plotRect.maxY))
-                                areaPath.closeSubpath()
+                    for item in series {
+                        let cgPoints = sampledHistory.map { pt in
+                            CGPoint(
+                                x: xPosition(for: pt.timestamp, in: plotRect),
+                                y: yPosition(for: item.value(pt), yMax: yMax, in: plotRect)
+                            )
+                        }
+                        let linePath = Self.makeMonotonePath(points: cgPoints, minY: plotRect.minY, maxY: plotRect.maxY)
 
-                                let gradient = Gradient(colors: [
-                                    item.color.opacity(topOpacity),
-                                    item.color.opacity(0.02)
-                                ])
-                                layer.fill(
-                                    areaPath,
-                                    with: .linearGradient(
-                                        gradient,
-                                        startPoint: CGPoint(x: plotRect.midX, y: plotRect.minY),
-                                        endPoint: CGPoint(x: plotRect.midX, y: plotRect.maxY)
-                                    )
-                                )
-                            }
+                        if let topOpacity = item.fillTopOpacity,
+                           let first = cgPoints.first,
+                           let last = cgPoints.last {
+                            var areaPath = linePath
+                            areaPath.addLine(to: CGPoint(x: last.x, y: plotRect.maxY))
+                            areaPath.addLine(to: CGPoint(x: first.x, y: plotRect.maxY))
+                            areaPath.closeSubpath()
 
-                            layer.stroke(
-                                linePath,
-                                with: .color(item.color),
-                                style: StrokeStyle(
-                                    lineWidth: item.lineWidth,
-                                    lineCap: .round,
-                                    lineJoin: .round,
-                                    dash: item.dash
+                            let gradient = Gradient(colors: [
+                                item.color.opacity(topOpacity),
+                                item.color.opacity(0.02)
+                            ])
+                            clippedContext.fill(
+                                areaPath,
+                                with: .linearGradient(
+                                    gradient,
+                                    startPoint: CGPoint(x: plotRect.midX, y: plotRect.minY),
+                                    endPoint: CGPoint(x: plotRect.midX, y: plotRect.maxY)
                                 )
                             )
                         }
 
-                        // 4. Hover crosshair & primary series dot
-                        if let hx = hoveredX, let hPoint = hoveredPoint {
-                            var rule = Path()
-                            rule.move(to: CGPoint(x: hx, y: plotRect.minY))
-                            rule.addLine(to: CGPoint(x: hx, y: plotRect.maxY))
-                            layer.stroke(
-                                rule,
-                                with: .color(Color.secondary.opacity(0.45)),
-                                style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                        clippedContext.stroke(
+                            linePath,
+                            with: .color(item.color),
+                            style: StrokeStyle(
+                                lineWidth: item.lineWidth,
+                                lineCap: .round,
+                                lineJoin: .round,
+                                dash: item.dash
                             )
+                        )
+                    }
 
-                            if let primary = series.first {
-                                let hy = yPosition(for: primary.value(hPoint), yMax: yMax, in: plotRect)
-                                let dotRect = CGRect(x: hx - 3, y: hy - 3, width: 6, height: 6)
-                                layer.fill(Path(ellipseIn: dotRect), with: .color(primary.color))
-                            }
+                    // 4. Hover crosshair & primary series dot
+                    if let hx = hoveredX, let hPoint = hoveredPoint {
+                        var rule = Path()
+                        rule.move(to: CGPoint(x: hx, y: plotRect.minY))
+                        rule.addLine(to: CGPoint(x: hx, y: plotRect.maxY))
+                        clippedContext.stroke(
+                            rule,
+                            with: .color(Color.secondary.opacity(0.45)),
+                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                        )
+
+                        if let primary = series.first {
+                            let hy = yPosition(for: primary.value(hPoint), yMax: yMax, in: plotRect)
+                            let dotRect = CGRect(x: hx - 3, y: hy - 3, width: 6, height: 6)
+                            clippedContext.fill(Path(ellipseIn: dotRect), with: .color(primary.color))
                         }
                     }
                 }
@@ -282,6 +284,20 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
         let span = max(1, xDomain.upperBound.timeIntervalSince1970 - start)
         let targetDate = Date(timeIntervalSince1970: start + span * clamped)
         return DetailDashboardHelpers.nearestPoint(in: history, to: targetDate)
+    }
+
+    /// Evenly subsamples a dense history window to at most `maxPoints` while preserving endpoints.
+    static func decimate(_ points: [TimeSeriesPoint], maxPoints: Int) -> [TimeSeriesPoint] {
+        guard points.count > maxPoints, maxPoints >= 2 else { return points }
+        var result: [TimeSeriesPoint] = []
+        result.reserveCapacity(maxPoints)
+        let lastIndex = points.count - 1
+        let step = Double(lastIndex) / Double(maxPoints - 1)
+        for i in 0..<(maxPoints - 1) {
+            result.append(points[Int((Double(i) * step).rounded())])
+        }
+        result.append(points[lastIndex])
+        return result
     }
 
     /// Fritsch-Carlson monotone cubic interpolation — smooth without overshooting `[minY, maxY]`.

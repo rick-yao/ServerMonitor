@@ -10,6 +10,7 @@ struct BasicInfoHeaderView: View {
     @State private var copiedItemID: String?
     @State private var hoveredItemID: String?
     @State private var copyResetTask: Task<Void, Never>?
+    @State private var isWideHeader: Bool = true
 
     private var staticInfo: StaticSystemInfo? {
         runtime.staticInfo
@@ -73,14 +74,14 @@ struct BasicInfoHeaderView: View {
     var body: some View {
         DetailCardContainer(padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
-                // Row 1: Identity + status + controls (auto-wraps to 2 clean rows on narrow windows)
-                ViewThatFits(in: .horizontal) {
+                // Row 1: Identity + status + controls (discrete breakpoint avoids ViewThatFits double-pass)
+                if isWideHeader {
                     HStack(alignment: .center, spacing: 9) {
                         identityHeaderGroup
                         Spacer(minLength: 8)
                         headerControlsGroup
                     }
-
+                } else {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 8) {
                             identityHeaderGroup
@@ -156,6 +157,13 @@ struct BasicInfoHeaderView: View {
                     }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.size.width >= 680
+            } action: { wide in
+                if wide != isWideHeader {
+                    isWideHeader = wide
+                }
             }
         }
         .onDisappear {

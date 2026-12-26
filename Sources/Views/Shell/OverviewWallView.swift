@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct OverviewWallView: View {
     @Bindable var store: MonitorStore
@@ -6,6 +7,7 @@ struct OverviewWallView: View {
     @State private var filterStatus: StatusFilter = .all
     @State private var quickSearchText: String = ""
     @State private var serverPendingDelete: ServerConfig?
+    @State private var draggingServerID: UUID?
 
     enum StatusFilter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -282,6 +284,23 @@ struct OverviewWallView: View {
                                 store.pendingHostKeyChallenge = challenge
                             }
                         )
+                        .opacity(draggingServerID == server.id ? 0.55 : 1.0)
+                        .onDrag {
+                            draggingServerID = server.id
+                            return NSItemProvider(object: server.id.uuidString as NSString)
+                        }
+                        .onDrop(
+                            of: [UTType.plainText],
+                            delegate: ServerCardDropDelegate(
+                                targetID: server.id,
+                                draggingServerID: $draggingServerID,
+                                onReorder: { draggedID, targetID in
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        store.reorderServer(draggedID: draggedID, toPositionOf: targetID)
+                                    }
+                                }
+                            )
+                        )
                         .contextMenu {
                             let isPinned = store.isServerPinned(server.id)
                             Button {
@@ -357,7 +376,7 @@ private struct ServerOverviewCard: View {
         .padding(13)
         .liquidGlassCard(
             cornerRadius: 18,
-            tint: isPinned ? Color.accentColor.opacity(0.08) : nil,
+            tint: nil,
             interactive: false
         )
         .overlay {
@@ -723,6 +742,30 @@ private struct ServerOverviewCard: View {
         default:
             return .accentColor
         }
+    }
+}
+
+private struct ServerCardDropDelegate: DropDelegate {
+    let targetID: UUID
+    @Binding var draggingServerID: UUID?
+    let onReorder: (UUID, UUID) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let draggedID = draggingServerID, draggedID != targetID else { return }
+        onReorder(draggedID, targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingServerID = nil
+        return true
+    }
+
+    func dropExited(info: DropInfo) {
+        // Keep draggingServerID until drop completes or drag ends
     }
 }
 
