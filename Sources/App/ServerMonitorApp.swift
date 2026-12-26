@@ -248,18 +248,16 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     }
 
     private func launchOrFocusUIProcess(mode: UILaunchMode) {
-        closePopoverImmediately()
-
         if let child = uiProcess, child.isRunning {
+            let pid = child.processIdentifier
+            activateUIProcess(pid: pid, retryDelaysMs: [80])
             switch mode {
             case .mainWindow(let serverID):
                 DualProcessIPC.postOpenMainWindow(selecting: serverID)
             case .settings:
                 DualProcessIPC.postOpenSettings()
             }
-            if let running = NSRunningApplication(processIdentifier: child.processIdentifier) {
-                running.activate(options: [.activateAllWindows])
-            }
+            closePopoverImmediately()
             return
         }
 
@@ -305,8 +303,36 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             store.pauseAllSessionsForExternalUI()
             try proc.run()
             uiProcess = proc
+            // Yield cooperative activation from this clicked menu-bar agent to the new UI process
+            // (and re-yield once WindowServer registers the child's regular activation policy).
+            activateUIProcess(pid: proc.processIdentifier, retryDelaysMs: [120, 320])
+            closePopoverImmediately()
         } catch {
+            closePopoverImmediately()
             store.resumeBackgroundPinnedSessionIfNeeded()
+        }
+    }
+
+    private func activateUIProcess(pid: pid_t, retryDelaysMs: [Int] = []) {
+        // Take brief cooperative activation ownership from the user's popover click,
+        // then explicitly hand activation to the UI worker process.
+        NSApp.activate()
+        if let running = NSRunningApplication(processIdentifier: pid) {
+            NSApp.yieldActivation(to: running)
+            running.activate(options: [.activateAllWindows])
+        }
+
+        for delayMs in retryDelaysMs {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard let self, let child = self.uiProcess, child.isRunning, child.processIdentifier == pid else {
+                    return
+                }
+                if let running = NSRunningApplication(processIdentifier: pid) {
+                    NSApp.yieldActivation(to: running)
+                    running.activate(options: [.activateAllWindows])
+                }
+            }
         }
     }
 
@@ -743,11 +769,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         if let existing = mainWindow {
-            if existing.isMiniaturized {
-                existing.deminiaturize(nil)
-            }
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            bringWindowToFront(existing)
             return
         }
 
@@ -768,6 +790,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
+        window.collectionBehavior.insert(.moveToActiveSpace)
         window.minSize = NSSize(width: 960, height: 620)
         window.setContentSize(NSSize(width: 1240, height: 800))
         window.isReleasedWhenClosed = false
@@ -783,19 +806,14 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if liveSyncTimer == nil {
             startLiveSnapshotBroadcast()
         }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        bringWindowToFront(window)
     }
 
     @objc
     func openSettingsWindow(_ sender: Any? = nil) {
         guard let store else { return }
         if let existing = settingsWindow {
-            if existing.isMiniaturized {
-                existing.deminiaturize(nil)
-            }
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            bringWindowToFront(existing)
             return
         }
 
@@ -806,13 +824,32 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.identifier = NSUserInterfaceItemIdentifier("settings")
         window.title = "设置"
         window.styleMask = [.titled, .closable]
+        window.collectionBehavior.insert(.moveToActiveSpace)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
 
         settingsWindow = window
-        window.makeKeyAndOrderFront(nil)
+        bringWindowToFront(window)
+    }
+
+    private func bringWindowToFront(_ window: NSWindow) {
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.collectionBehavior.insert(.moveToActiveSpace)
         NSApp.activate()
+        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
+
+        // Re-assert activation shortly after launch once WindowServer completes
+        // regular-policy registration for freshly spawned UI worker processes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak window] in
+            guard let window, window.isVisible else { return }
+            NSApp.activate()
+            window.orderFrontRegardless()
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
