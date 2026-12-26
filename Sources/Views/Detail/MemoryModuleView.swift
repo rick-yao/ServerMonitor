@@ -176,7 +176,7 @@ struct MemoryModuleView: View {
         Group {
             if history.count < 2 {
                 DetailChartEmptyPlaceholder()
-                    .frame(height: 108)
+                    .frame(minHeight: 108, idealHeight: 108, maxHeight: .infinity)
             } else {
                 LightweightTimeSeriesChart(
                     history: history,
@@ -213,7 +213,7 @@ struct MemoryModuleView: View {
                     )
                 }
                 .transaction { $0.animation = nil }
-                .frame(height: 108)
+                .frame(minHeight: 108, idealHeight: 108, maxHeight: .infinity)
             }
         }
     }

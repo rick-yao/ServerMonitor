@@ -82,9 +82,10 @@ struct DiskModuleView: View {
                 Text("暂无可显示的磁盘挂载点")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .padding(.vertical, 12)
             } else {
+                let idealListHeight = min(132, max(80, CGFloat(list.count) * 44))
                 ScrollView {
                     VStack(spacing: 5) {
                         ForEach(list) { mount in
@@ -92,7 +93,7 @@ struct DiskModuleView: View {
                         }
                     }
                 }
-                .frame(minHeight: 80, maxHeight: 132)
+                .frame(minHeight: 80, idealHeight: idealListHeight, maxHeight: .infinity)
             }
         }
     }

@@ -86,7 +86,7 @@ struct CpuModuleView: View {
         return Group {
             if history.count < 2 {
                 DetailChartEmptyPlaceholder()
-                    .frame(height: chartHeight)
+                    .frame(minHeight: chartHeight, idealHeight: chartHeight, maxHeight: .infinity)
             } else {
                 LightweightTimeSeriesChart(
                     history: history,
@@ -105,7 +105,7 @@ struct CpuModuleView: View {
                     cpuHoverCard(for: point)
                 }
                 .transaction { $0.animation = nil }
-                .frame(height: chartHeight)
+                .frame(minHeight: chartHeight, idealHeight: chartHeight, maxHeight: .infinity)
             }
         }
     }
@@ -232,7 +232,7 @@ struct CpuModuleView: View {
                 }
             }
         }
-        .frame(maxHeight: 84)
+        .frame(height: 84)
     }
 
     private func coreUsageColor(_ percent: Double) -> Color {

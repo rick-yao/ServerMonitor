@@ -98,7 +98,7 @@ struct ServerDetailView: View {
         let range = selectedTimeRange
 
         if isWideThreeColumn {
-            // Row 1: 3-column equal-width Bento (CPU | Memory & Swap | Network)
+            // Row 1: 3-column equal-width & equal-height Bento (CPU | Memory & Swap | Network)
             HStack(alignment: .top, spacing: 10) {
                 CpuModuleView(
                     cpu: snapshot.cpu,
@@ -108,7 +108,7 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isCompactColumn: true
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 MemoryModuleView(
                     memory: snapshot.memory,
@@ -116,7 +116,7 @@ struct ServerDetailView: View {
                     timeRange: range,
                     referenceDate: refDate
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 NetworkModuleView(
                     serverID: runtime.id,
@@ -128,10 +128,12 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isCompactColumn: true
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
+            .environment(\.detailCardFillHeight, true)
+            .fixedSize(horizontal: false, vertical: true)
 
-            // Row 2: 2-column asymmetric Bento (Disk 42% | Processes & Threads 58%)
+            // Row 2: 2-column equal-height asymmetric Bento (Disk 41% | Processes & Threads 59%)
             HStack(alignment: .top, spacing: 10) {
                 DiskModuleView(
                     mounts: snapshot.diskMounts,
@@ -142,13 +144,24 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isWideLayout: false
                 )
-                .frame(maxWidth: max(360, (containerWidth - 34) * 0.41), alignment: .top)
+                .frame(maxWidth: max(360, (containerWidth - 34) * 0.41), maxHeight: .infinity, alignment: .top)
 
                 ProcessThreadModuleView(
                     summary: snapshot.processSummary,
                     processes: snapshot.topProcesses
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .environment(\.detailCardFillHeight, true)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if snapshot.gpus.hasGPU {
+                GPUModuleView(
+                    summary: snapshot.gpus,
+                    history: window,
+                    timeRange: range,
+                    referenceDate: refDate
+                )
             }
 
             if snapshot.containers.hasRuntime {
@@ -171,7 +184,7 @@ struct ServerDetailView: View {
                     timeRange: range,
                     referenceDate: refDate
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 NetworkModuleView(
                     serverID: runtime.id,
@@ -183,8 +196,10 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isCompactColumn: true
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
+            .environment(\.detailCardFillHeight, true)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack(alignment: .top, spacing: 10) {
                 DiskModuleView(
@@ -196,13 +211,24 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isWideLayout: false
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 ProcessThreadModuleView(
                     summary: snapshot.processSummary,
                     processes: snapshot.topProcesses
                 )
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .environment(\.detailCardFillHeight, true)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if snapshot.gpus.hasGPU {
+                GPUModuleView(
+                    summary: snapshot.gpus,
+                    history: window,
+                    timeRange: range,
+                    referenceDate: refDate
+                )
             }
 
             if snapshot.containers.hasRuntime {
@@ -250,6 +276,15 @@ struct ServerDetailView: View {
                 summary: snapshot.processSummary,
                 processes: snapshot.topProcesses
             )
+
+            if snapshot.gpus.hasGPU {
+                GPUModuleView(
+                    summary: snapshot.gpus,
+                    history: window,
+                    timeRange: range,
+                    referenceDate: refDate
+                )
+            }
 
             if snapshot.containers.hasRuntime {
                 ContainerModuleView(summary: snapshot.containers)
@@ -529,7 +564,19 @@ private struct MetricExtensionSectionView: View {
 
 // MARK: - Shared Detail Dashboard Components
 
+private struct DetailCardFillHeightKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var detailCardFillHeight: Bool {
+        get { self[DetailCardFillHeightKey.self] }
+        set { self[DetailCardFillHeightKey.self] = newValue }
+    }
+}
+
 struct DetailCardContainer<Content: View>: View {
+    @Environment(\.detailCardFillHeight) private var fillHeight
     private let padding: CGFloat
     private let content: Content
 
@@ -541,7 +588,11 @@ struct DetailCardContainer<Content: View>: View {
     var body: some View {
         content
             .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(
+                maxWidth: .infinity,
+                maxHeight: fillHeight ? .infinity : nil,
+                alignment: .topLeading
+            )
             .liquidGlassCard(cornerRadius: 16)
     }
 }

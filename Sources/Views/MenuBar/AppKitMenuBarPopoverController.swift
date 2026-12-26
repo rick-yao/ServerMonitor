@@ -140,18 +140,9 @@ final class AppKitMenuBarPopoverController: NSViewController {
         if store.servers.isEmpty {
             bodyContainer.addArrangedSubview(makeEmptyStateView())
         } else if let pinned = pinnedServer {
-            let cardWrapper = NSView()
-            cardWrapper.translatesAutoresizingMaskIntoConstraints = false
-            let card = makePinnedSpotlightCard(for: pinned)
-            cardWrapper.addSubview(card)
-            NSLayoutConstraint.activate([
-                card.topAnchor.constraint(equalTo: cardWrapper.topAnchor, constant: 10),
-                card.leadingAnchor.constraint(equalTo: cardWrapper.leadingAnchor, constant: 10),
-                card.trailingAnchor.constraint(equalTo: cardWrapper.trailingAnchor, constant: -10),
-                card.bottomAnchor.constraint(equalTo: cardWrapper.bottomAnchor, constant: -10),
-                cardWrapper.widthAnchor.constraint(equalToConstant: popoverWidth)
-            ])
-            bodyContainer.addArrangedSubview(cardWrapper)
+            let content = makePinnedServerBody(for: pinned)
+            bodyContainer.addArrangedSubview(content)
+            content.widthAnchor.constraint(equalToConstant: popoverWidth).isActive = true
         } else {
             bodyContainer.addArrangedSubview(makeUnpinnedPromptView())
         }
@@ -163,7 +154,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         }
 
         let fitting = view.fittingSize
-        let targetSize = NSSize(width: popoverWidth, height: max(120, min(640, fitting.height)))
+        let targetSize = NSSize(width: popoverWidth, height: max(120, min(720, fitting.height)))
         if abs(preferredContentSize.height - targetSize.height) > 2 || preferredContentSize.width != targetSize.width {
             preferredContentSize = targetSize
         }
@@ -346,13 +337,13 @@ final class AppKitMenuBarPopoverController: NSViewController {
         return wrapper
     }
 
-    // MARK: - Vertical Zero-Jitter Pinned Server Card
+    // MARK: - Vertical Zero-Jitter Pinned Server Body (Flat Directly Inside Popover)
 
-    private func makePinnedSpotlightCard(for server: ServerRuntimeState) -> NSView {
+    private func makePinnedServerBody(for server: ServerRuntimeState) -> NSView {
         let contentStack = NSStackView()
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 7
+        contentStack.spacing = 8
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
         // 1. Server Identity Header
@@ -361,7 +352,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
         if let snapshot = server.latestSnapshot {
-            // 2. CPU (full-width vertical card)
+            // 2. CPU (full-width vertical module)
             let cpuCard = makeFullWidthUsageCard(
                 title: "CPU",
                 percent: snapshot.cpu.totalPercent,
@@ -372,7 +363,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
             contentStack.addArrangedSubview(cpuCard)
             cpuCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
-            // 3. Memory (full-width vertical card)
+            // 3. Memory (full-width vertical module)
             let memCard = makeFullWidthUsageCard(
                 title: "内存",
                 percent: snapshot.memory.usedPercent,
@@ -382,6 +373,13 @@ final class AppKitMenuBarPopoverController: NSViewController {
             )
             contentStack.addArrangedSubview(memCard)
             memCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+            // 3.5 GPU (only shown when real iGPU/dGPU is detected)
+            if snapshot.gpus.hasGPU {
+                let gpuCard = makeVerticalGPUCard(summary: snapshot.gpus)
+                contentStack.addArrangedSubview(gpuCard)
+                gpuCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            }
 
             // 4. Network & Traffic (vertical right-aligned key-value rows)
             let netCard = makeVerticalNetworkCard(snapshot: snapshot)
@@ -407,57 +405,18 @@ final class AppKitMenuBarPopoverController: NSViewController {
             contentStack.addArrangedSubview(statusLabel)
         }
 
-        let onOpenCard: () -> Void = { [weak self] in
+        let host = AppKitClickableGlassContentView { [weak self] in
             self?.onOpenMainWindow(server.id)
         }
-
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            let clickHost = AppKitClickableGlassContentView(onClick: onOpenCard)
-            clickHost.translatesAutoresizingMaskIntoConstraints = false
-            clickHost.addSubview(contentStack)
-            NSLayoutConstraint.activate([
-                contentStack.topAnchor.constraint(equalTo: clickHost.topAnchor, constant: 10),
-                contentStack.leadingAnchor.constraint(equalTo: clickHost.leadingAnchor, constant: 10),
-                contentStack.trailingAnchor.constraint(equalTo: clickHost.trailingAnchor, constant: -10),
-                contentStack.bottomAnchor.constraint(equalTo: clickHost.bottomAnchor, constant: -10)
-            ])
-
-            let glassView = NSGlassEffectView()
-            glassView.style = .regular
-            glassView.cornerRadius = 14
-            glassView.tintColor = NSColor.controlAccentColor.withAlphaComponent(0.07)
-            if #available(macOS 27.0, *) {
-                glassView.effectIsInteractive = true
-            }
-            glassView.contentView = clickHost
-            glassView.translatesAutoresizingMaskIntoConstraints = false
-
-            let container = NSGlassEffectContainerView()
-            container.spacing = 8
-            container.contentView = glassView
-            container.translatesAutoresizingMaskIntoConstraints = false
-            return container
-        }
-        #endif
-
-        let card = AppKitHoverCardView(
-            normalFill: NSColor.controlAccentColor.withAlphaComponent(0.06),
-            hoverFill: NSColor.controlAccentColor.withAlphaComponent(0.09),
-            normalBorder: NSColor.controlAccentColor.withAlphaComponent(0.22),
-            hoverBorder: NSColor.controlAccentColor.withAlphaComponent(0.40),
-            cornerRadius: 12,
-            onClick: onOpenCard
-        )
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(contentStack)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(contentStack)
         NSLayoutConstraint.activate([
-            contentStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-            contentStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            contentStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            contentStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+            contentStack.topAnchor.constraint(equalTo: host.topAnchor, constant: 10),
+            contentStack.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -12),
+            contentStack.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -10)
         ])
-        return card
+        return host
     }
 
     private func makeSpotlightHeader(for server: ServerRuntimeState) -> NSView {
@@ -566,6 +525,124 @@ final class AppKitMenuBarPopoverController: NSViewController {
             detailRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         return box
+    }
+
+    private func makeVerticalGPUCard(summary: GPUSummary) -> NSView {
+        let box = AppKitSurfaceView(fillColor: NSColor.labelColor.withAlphaComponent(0.035), cornerRadius: 9)
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        var rows: [NSView] = []
+        for (idx, device) in summary.devices.enumerated() {
+            if idx > 0 {
+                let sep = NSBox()
+                sep.boxType = .separator
+                sep.alphaValue = 0.45
+                rows.append(sep)
+            }
+
+            let titleText = "GPU · \(device.kind.displayLabel)"
+            let titleLbl = NSTextField(labelWithString: titleText)
+            titleLbl.font = AppKitTypography.popoverSectionTitle
+            titleLbl.textColor = .labelColor
+
+            let pct = device.utilizationPercent
+            let tint = pct.map { gpuUsageColor($0) } ?? .secondaryLabelColor
+            let pctLbl = NSTextField(labelWithString: pct.map { formatPercent($0, decimals: 1) } ?? "--")
+            pctLbl.font = AppKitTypography.popoverKPI
+            pctLbl.textColor = tint
+            pctLbl.alignment = .right
+
+            let topRow = NSStackView(views: [titleLbl, NSView(), pctLbl])
+            topRow.orientation = .horizontal
+            topRow.alignment = .firstBaseline
+            rows.append(topRow)
+
+            let nameLbl = NSTextField(labelWithString: device.name)
+            nameLbl.font = AppKitTypography.popoverHostMeta
+            nameLbl.textColor = .secondaryLabelColor
+            nameLbl.lineBreakMode = .byTruncatingTail
+            rows.append(nameLbl)
+
+            if let pct {
+                let bar = AppKitProgressBar(ratio: min(1, max(0, pct / 100.0)), tint: tint)
+                bar.translatesAutoresizingMaskIntoConstraints = false
+                bar.heightAnchor.constraint(equalToConstant: 5).isActive = true
+                rows.append(bar)
+            }
+
+            for engine in device.engines.prefix(3) {
+                let engRow = makeKeyValueRow(
+                    dotColor: engine.id == "vcs" ? .systemPurple : .systemTeal,
+                    label: engine.name,
+                    value: formatPercent(engine.utilizationPercent, decimals: 1),
+                    valueColor: .labelColor
+                )
+                rows.append(engRow)
+            }
+
+            if let used = device.memoryUsedBytes, let total = device.memoryTotalBytes, total > 0 {
+                let memRow = makeKeyValueRow(
+                    label: device.memoryIsShared ? "共享显存" : "显存",
+                    value: "\(formatBytes(used)) / \(formatBytes(total))",
+                    valueColor: .secondaryLabelColor
+                )
+                rows.append(memRow)
+            } else if let sharedUsed = device.memoryUsedBytes, sharedUsed > 0 {
+                let memRow = makeKeyValueRow(
+                    label: "共享显存驻留",
+                    value: formatBytes(sharedUsed),
+                    valueColor: .secondaryLabelColor
+                )
+                rows.append(memRow)
+            }
+
+            var specParts: [String] = []
+            if let clk = device.clockMHz {
+                if let maxClk = device.maxClockMHz, maxClk > 0 {
+                    specParts.append("\(Int(clk.rounded()))/\(Int(maxClk.rounded())) MHz")
+                } else {
+                    specParts.append("\(Int(clk.rounded())) MHz")
+                }
+            }
+            if let pwr = device.powerWatts {
+                specParts.append("\(MetricFormatters.formatFixed(pwr, decimals: 1)) W")
+            }
+            if let temp = device.temperatureCelsius {
+                specParts.append("\(Int(temp.rounded()))°C")
+            }
+            if !specParts.isEmpty {
+                let specRow = makeKeyValueRow(
+                    label: "频率 / 功耗",
+                    value: specParts.joined(separator: " · "),
+                    valueColor: .secondaryLabelColor
+                )
+                rows.append(specRow)
+            }
+        }
+
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4.5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        box.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7)
+        ])
+        for row in rows {
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return box
+    }
+
+    private func gpuUsageColor(_ percent: Double) -> NSColor {
+        if percent >= 85 { return .systemRed }
+        if percent >= 65 { return .systemOrange }
+        return .systemTeal
     }
 
     private func makeVerticalNetworkCard(snapshot: MetricSnapshot) -> NSView {
@@ -1129,80 +1206,5 @@ private final class AppKitActionButton: NSButton {
 
     @objc private func handlePress() {
         onAction()
-    }
-}
-
-private final class AppKitHoverCardView: NSView {
-    private let normalFill: NSColor
-    private let hoverFill: NSColor
-    private let normalBorder: NSColor
-    private let hoverBorder: NSColor
-    private let cornerRadius: CGFloat
-    private let onClick: () -> Void
-    private var isHovering = false
-    private var trackingArea: NSTrackingArea?
-
-    init(
-        normalFill: NSColor,
-        hoverFill: NSColor,
-        normalBorder: NSColor,
-        hoverBorder: NSColor,
-        cornerRadius: CGFloat,
-        onClick: @escaping () -> Void
-    ) {
-        self.normalFill = normalFill
-        self.hoverFill = hoverFill
-        self.normalBorder = normalBorder
-        self.hoverBorder = hoverBorder
-        self.cornerRadius = cornerRadius
-        self.onClick = onClick
-        super.init(frame: .zero)
-        wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovering = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovering = false
-        needsDisplay = true
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let loc = convert(event.locationInWindow, from: nil)
-        if bounds.contains(loc) {
-            onClick()
-        }
-    }
-
-    override func updateLayer() {
-        layer?.cornerRadius = cornerRadius
-        layer?.backgroundColor = (isHovering ? hoverFill : normalFill).cgColor
-        if normalBorder != .clear || hoverBorder != .clear {
-            layer?.borderWidth = 1
-            layer?.borderColor = (isHovering ? hoverBorder : normalBorder).cgColor
-        } else {
-            layer?.borderWidth = 0
-        }
     }
 }

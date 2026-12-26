@@ -151,7 +151,7 @@ struct NetworkModuleView: View {
         Group {
             if history.count < 2 {
                 DetailChartEmptyPlaceholder()
-                    .frame(height: 108)
+                    .frame(minHeight: 108, idealHeight: 108, maxHeight: .infinity)
             } else {
                 LightweightTimeSeriesChart(
                     history: history,
@@ -188,7 +188,7 @@ struct NetworkModuleView: View {
                     )
                 }
                 .transaction { $0.animation = nil }
-                .frame(height: 108)
+                .frame(minHeight: 108, idealHeight: 108, maxHeight: .infinity)
             }
         }
     }
@@ -236,7 +236,8 @@ struct NetworkModuleView: View {
     }
 
     private func perInterfaceTable(interfaces: [NetworkInterfaceMetrics]) -> some View {
-        ScrollView {
+        let tableHeight = min(68, max(26, CGFloat(interfaces.count) * 24))
+        return ScrollView {
             VStack(spacing: 2.5) {
                 ForEach(interfaces) { iface in
                     let isSelected = selectedInterfaceName == iface.name
@@ -283,6 +284,6 @@ struct NetworkModuleView: View {
                 }
             }
         }
-        .frame(maxHeight: 68)
+        .frame(height: tableHeight)
     }
 }

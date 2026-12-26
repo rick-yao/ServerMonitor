@@ -125,7 +125,7 @@ struct ProcessThreadModuleView: View {
                     }
                 }
             }
-            .frame(minHeight: 218, maxHeight: 268)
+            .frame(minHeight: 218, idealHeight: 256, maxHeight: .infinity)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
