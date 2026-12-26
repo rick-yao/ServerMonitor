@@ -24,8 +24,20 @@ final class AppKitMenuBarPopoverController: NSViewController {
     private let bodyContainer = NSStackView()
     private let reconnectButton = AppKitPointerButton(title: "重连", target: nil, action: nil)
 
+    private struct PopoverRenderDigest: Equatable {
+        let serverCount: Int
+        let pinnedID: UUID?
+        let pinnedName: String?
+        let connectionState: ServerConnectionState?
+        let lastUpdated: Date?
+        let demoMode: Bool
+        let speedUnit: SpeedUnit
+        let showVirtual: Bool
+    }
+
     private var savedContainerScrollY: CGFloat = 0
     private weak var activeContainerScrollView: NSScrollView?
+    private var lastRenderDigest: PopoverRenderDigest?
     private nonisolated(unsafe) var refreshTimer: Timer?
 
     init(
@@ -115,13 +127,28 @@ final class AppKitMenuBarPopoverController: NSViewController {
         refreshTimer = nil
     }
 
-    func rebuildContent() {
+    func rebuildContent(force: Bool = false) {
+        let pinnedServer = store.explicitlyPinnedServer
+        let digest = PopoverRenderDigest(
+            serverCount: store.servers.count,
+            pinnedID: pinnedServer?.id,
+            pinnedName: pinnedServer?.config.name,
+            connectionState: pinnedServer?.connectionState,
+            lastUpdated: pinnedServer?.lastUpdated,
+            demoMode: store.settings.demoModeEnabled,
+            speedUnit: store.settings.speedUnit,
+            showVirtual: store.settings.showVirtualNetworkInterfaces
+        )
+        if !force, digest == lastRenderDigest {
+            return
+        }
+        lastRenderDigest = digest
+
         if let scroll = activeContainerScrollView {
             savedContainerScrollY = scroll.contentView.bounds.origin.y
         }
         activeContainerScrollView = nil
 
-        let pinnedServer = store.explicitlyPinnedServer
         if let pinned = pinnedServer {
             onlineCountLabel.stringValue = pinned.connectionState.shortBadgeLabel
             onlineCountLabel.textColor = connectionColor(pinned.connectionState)
@@ -357,7 +384,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
                 title: "CPU",
                 percent: snapshot.cpu.totalPercent,
                 detailLabel: "平均负载",
-                detailValue: "\(MetricFormatters.formatFixed(snapshot.cpu.load1, decimals: 2)) / \(MetricFormatters.formatFixed(snapshot.cpu.load5, decimals: 2)) / \(MetricFormatters.formatFixed(snapshot.cpu.load15, decimals: 2))",
+                detailValue: MetricFormatters.formatLoadAverage(snapshot.cpu.load1, snapshot.cpu.load5, snapshot.cpu.load15),
                 tint: usageColor(snapshot.cpu.totalPercent)
             )
             contentStack.addArrangedSubview(cpuCard)
@@ -1082,7 +1109,7 @@ private final class AppKitSurfaceView: NSView {
 
     init(fillColor: NSColor, cornerRadius: CGFloat) {
         self.fillColor = fillColor
-        self.cornerRadius = max(cornerRadius, 9)
+        self.cornerRadius = cornerRadius
         super.init(frame: .zero)
         wantsLayer = true
     }

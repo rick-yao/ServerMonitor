@@ -10,9 +10,7 @@ struct CpuModuleView: View {
     var isCompactColumn: Bool = true
 
     private var totalUsageColor: Color {
-        if cpu.totalPercent >= 88 { return .red }
-        if cpu.totalPercent >= 70 { return .orange }
-        return .blue
+        MetricPalette.usageColor(cpu.totalPercent, warning: 70, critical: 88, normal: .blue)
     }
 
     private var xDomain: ClosedRange<Date> {
@@ -133,13 +131,6 @@ struct CpuModuleView: View {
                 .foregroundStyle(.orange)
                 .monospacedDigit()
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-        )
     }
 
     // MARK: - Compact Per-Core Usage
@@ -181,16 +172,11 @@ struct CpuModuleView: View {
                         .monospacedDigit()
                         .frame(width: 26, alignment: .leading)
 
-                    let ratio = min(1, max(0, core.usagePercent / 100))
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.primary.opacity(0.08))
-                        Capsule()
-                            .fill(coreUsageColor(core.usagePercent))
-                            .scaleEffect(x: max(0.02, ratio), y: 1, anchor: .leading)
-                    }
-                    .clipShape(Capsule())
-                    .frame(height: 5.5)
+                    CapsuleProgressBar(
+                        ratio: core.usagePercent / 100.0,
+                        tint: coreUsageColor(core.usagePercent),
+                        height: 5.5
+                    )
 
                     Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
                         .font(.system(size: 11.5, weight: .medium))

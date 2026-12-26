@@ -182,13 +182,6 @@ struct NetworkModuleView: View {
                             .foregroundStyle(.green)
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                    )
                 }
                 .transaction { $0.animation = nil }
                 .frame(minHeight: 108, idealHeight: 108, maxHeight: .infinity)

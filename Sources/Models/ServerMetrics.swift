@@ -984,40 +984,6 @@ enum ServerConnectionState: Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - V2 Extensibility Placeholder (e.g. GPU Module)
-
-/// Extensible metric slot kind reserved for post-V1 modules such as NVIDIA/AMD GPU monitoring.
-enum MetricExtensionKind: String, Codable, Hashable, Sendable {
-    /// Reserved for V2 GPU collector module (not collected in V1).
-    case gpu
-}
-
-/// Protocol for optional future metric extension modules (V2+).
-protocol MetricExtensionProvider: Sendable {
-    var kind: MetricExtensionKind { get }
-    var displayTitle: String { get }
-}
-
-/// Lightweight placeholder slot carried by `ServerRuntimeState` for future V2 modules.
-struct MetricExtensionSlot: Identifiable, Hashable, Sendable {
-    let id: String
-    let kind: MetricExtensionKind
-    let displayTitle: String
-    let isAvailable: Bool
-
-    init(
-        id: String,
-        kind: MetricExtensionKind,
-        displayTitle: String,
-        isAvailable: Bool = false
-    ) {
-        self.id = id
-        self.kind = kind
-        self.displayTitle = displayTitle
-        self.isAvailable = isAvailable
-    }
-}
-
 // MARK: - Observable Per-Server Runtime State
 
 /// Main-actor observable state container for a single monitored server.
@@ -1032,7 +998,6 @@ final class ServerRuntimeState: Identifiable {
     var history: RingBuffer<TimeSeriesPoint>
     var lastUpdated: Date?
     var isVisibleInDetail: Bool
-    var extensionSlots: [MetricExtensionSlot]
 
     init(
         config: ServerConfig,
@@ -1041,8 +1006,7 @@ final class ServerRuntimeState: Identifiable {
         latestSnapshot: MetricSnapshot? = nil,
         history: RingBuffer<TimeSeriesPoint> = RingBuffer(capacity: RingBuffer<TimeSeriesPoint>.defaultCapacity),
         lastUpdated: Date? = nil,
-        isVisibleInDetail: Bool = false,
-        extensionSlots: [MetricExtensionSlot] = []
+        isVisibleInDetail: Bool = false
     ) {
         self.id = config.id
         self.config = config
@@ -1052,7 +1016,6 @@ final class ServerRuntimeState: Identifiable {
         self.history = history
         self.lastUpdated = lastUpdated
         self.isVisibleInDetail = isVisibleInDetail
-        self.extensionSlots = extensionSlots
     }
 
     func applySnapshot(_ snapshot: MetricSnapshot, point: TimeSeriesPoint? = nil) {

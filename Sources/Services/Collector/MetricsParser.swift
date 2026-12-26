@@ -651,9 +651,11 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             cachedVnstat = parsedVnstat
         }
 
-        // Network interfaces delta calculation
+        // Network interfaces delta calculation (replace previous counters each tick so ephemeral veth* interfaces never leak)
         var networkInterfaces: [NetworkInterfaceMetrics] = []
         networkInterfaces.reserveCapacity(rawNetRows.count)
+        var nextNetCounters: [String: ByteCounterPair] = [:]
+        nextNetCounters.reserveCapacity(rawNetRows.count)
         for row in rawNetRows {
             let rxRate: Double
             let txRate: Double
@@ -685,7 +687,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                 sessionNetTotals[row.name] = ByteCounterPair(rx: 0, tx: 0)
             }
 
-            previousNetCounters[row.name] = ByteCounterPair(rx: row.rx, tx: row.tx)
+            nextNetCounters[row.name] = ByteCounterPair(rx: row.rx, tx: row.tx)
 
             networkInterfaces.append(
                 NetworkInterfaceMetrics(
@@ -699,6 +701,13 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                     sessionTxBytes: sessionTx
                 )
             )
+        }
+        previousNetCounters = nextNetCounters
+        // Prune vanished ephemeral virtual interfaces (e.g. destroyed Docker veth* pairs) from session totals
+        if !rawNetRows.isEmpty && sessionNetTotals.count > nextNetCounters.count {
+            sessionNetTotals = sessionNetTotals.filter { name, _ in
+                nextNetCounters[name] != nil || !Self.isVirtualInterface(name)
+            }
         }
         let networkMetrics = NetworkMetrics(interfaces: networkInterfaces, vnstat: cachedVnstat)
 
@@ -2846,7 +2855,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                 powerW = v
             } else if h == "rc6 %" || h.hasPrefix("rc6") {
                 rc6Pct = clampPercent(v)
-            } else if h == "rcs %" || h.hasPrefix("render/3d") && h.hasSuffix("%") {
+            } else if (h.hasPrefix("rcs") || h.hasPrefix("render/3d")) && h.hasSuffix("%") {
                 rcsPct = max(rcsPct ?? 0, clampPercent(v))
             } else if (h.hasPrefix("vcs") || h.hasPrefix("video")) && !h.hasPrefix("vecs") && !h.contains("enhance") && h.hasSuffix("%") {
                 vcsPct = max(vcsPct ?? 0, clampPercent(v))

@@ -147,14 +147,14 @@ struct ContainerModuleView: View {
                 DetailSectionHeader(title: "容器状态（\(runtimeName)）", systemImage: "shippingbox") {
                     if summary.availability == .ok {
                         HStack(spacing: 6) {
-                            inlineCounter(label: "运行", value: "\(summary.runningCount)", color: .green)
+                            InlineMetricCounter(label: "运行", value: "\(summary.runningCount)", color: .green)
                             if showStoppedCounter {
-                                inlineCounter(label: "停止", value: "\(summary.stoppedCount)", color: .secondary)
+                                InlineMetricCounter(label: "停止", value: "\(summary.stoppedCount)", color: .secondary)
                             }
                             if summary.abnormalCount > 0 {
-                                inlineCounter(label: "异常", value: "\(summary.abnormalCount)", color: .orange)
+                                InlineMetricCounter(label: "异常", value: "\(summary.abnormalCount)", color: .orange)
                             }
-                            inlineCounter(label: "总计", value: "\(summary.totalCount)", color: .blue)
+                            InlineMetricCounter(label: "总计", value: "\(summary.totalCount)", color: .blue)
                         }
                     } else {
                         statusAvailabilityPill
@@ -219,35 +219,15 @@ struct ContainerModuleView: View {
 
     // MARK: - Header Helpers
 
-    private func inlineCounter(label: String, value: String, color: Color) -> some View {
-        HStack(spacing: 3) {
-            Circle()
-                .fill(color)
-                .frame(width: 5, height: 5)
-            Text(label)
-                .font(AppTypography.fieldLabel)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text(value)
-                .font(AppTypography.pillValue)
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Color.primary.opacity(0.045), in: Capsule())
-    }
-
     @ViewBuilder
     private var statusAvailabilityPill: some View {
         switch summary.availability {
         case .permissionDenied:
-            inlineCounter(label: "权限不足", value: runtimeName, color: .orange)
+            InlineMetricCounter(label: "权限不足", value: runtimeName, color: .orange)
         case .daemonStopped:
-            inlineCounter(label: "服务未运行", value: runtimeName, color: .secondary)
+            InlineMetricCounter(label: "服务未运行", value: runtimeName, color: .secondary)
         case .error:
-            inlineCounter(label: "采集异常", value: runtimeName, color: .orange)
+            InlineMetricCounter(label: "采集异常", value: runtimeName, color: .orange)
         case .ok, .unavailable:
             EmptyView()
         }
@@ -382,37 +362,19 @@ struct ContainerModuleView: View {
     }
 
     private func sortableHeaderButton(_ field: SortField, label: String, alignment: Alignment) -> some View {
-        let isActive = sortField == field
-        return Button {
+        SortableColumnHeader(
+            label: label,
+            isActive: sortField == field,
+            isDescending: isDescending,
+            alignment: alignment
+        ) {
             if sortField == field {
                 isDescending.toggle()
             } else {
                 sortField = field
                 isDescending = field.defaultDescending
             }
-        } label: {
-            HStack(spacing: 2) {
-                if alignment == .trailing, isActive {
-                    sortChevron
-                }
-                Text(label)
-                    .font(AppTypography.tableHeader)
-                    .tracking(0.3)
-                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                if alignment == .leading, isActive {
-                    sortChevron
-                }
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .pointingHandCursor()
-    }
-
-    private var sortChevron: some View {
-        Image(systemName: isDescending ? "chevron.down" : "chevron.up")
-            .font(.system(size: 8, weight: .bold))
-            .foregroundStyle(Color.accentColor)
     }
 
     private func containerRow(_ container: ContainerEntry, isEven: Bool) -> some View {
@@ -582,15 +544,11 @@ struct ContainerModuleView: View {
     }
 
     private func cpuValueColor(_ value: Double) -> Color {
-        if value >= 80 { return .red }
-        if value >= 30 { return .orange }
-        return .primary
+        MetricPalette.processCpuColor(value)
     }
 
     private func memoryValueColor(_ percent: Double) -> Color {
-        if percent >= 30 { return .orange }
-        if percent >= 15 { return .blue }
-        return .primary
+        MetricPalette.processMemoryColor(percent)
     }
 
     private func memoryTooltip(for container: ContainerEntry) -> String {

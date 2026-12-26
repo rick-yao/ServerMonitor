@@ -250,7 +250,6 @@ final class AppSettings {
         isReloadingFromDefaults = true
         defer { isReloadingFromDefaults = false }
 
-        defaults.synchronize()
         let storedInterval = defaults.integer(forKey: Keys.refreshInterval)
         let newInterval = RefreshInterval(rawValue: storedInterval) ?? .twoSeconds
         if refreshInterval != newInterval { refreshInterval = newInterval }

@@ -93,8 +93,33 @@ struct IPCProcessLiveSnapshot: Codable, Sendable {
         let statusKind: String
         let statusLabel: String
         let errorDetail: String?
+        let reconnectAttempt: Int?
+        let reconnectNextRetrySeconds: Int?
+        let hostKeyChallenge: HostKeyChallenge?
         let staticInfo: StaticSystemInfo?
         let latestSnapshot: MetricSnapshot?
+
+        init(
+            id: UUID,
+            statusKind: String,
+            statusLabel: String,
+            errorDetail: String?,
+            reconnectAttempt: Int? = nil,
+            reconnectNextRetrySeconds: Int? = nil,
+            hostKeyChallenge: HostKeyChallenge? = nil,
+            staticInfo: StaticSystemInfo?,
+            latestSnapshot: MetricSnapshot?
+        ) {
+            self.id = id
+            self.statusKind = statusKind
+            self.statusLabel = statusLabel
+            self.errorDetail = errorDetail
+            self.reconnectAttempt = reconnectAttempt
+            self.reconnectNextRetrySeconds = reconnectNextRetrySeconds
+            self.hostKeyChallenge = hostKeyChallenge
+            self.staticInfo = staticInfo
+            self.latestSnapshot = latestSnapshot
+        }
     }
 
     let servers: [ServerItem]

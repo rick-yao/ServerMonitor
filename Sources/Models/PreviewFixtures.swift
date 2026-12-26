@@ -626,10 +626,7 @@ enum PreviewFixtures {
             latestSnapshot: debianLatest,
             history: debianHistory,
             lastUpdated: now,
-            isVisibleInDetail: false,
-            extensionSlots: [
-                MetricExtensionSlot(id: "gpu-v2", kind: .gpu, displayTitle: "GPU 监控（V2 规划）", isAvailable: false)
-            ]
+            isVisibleInDetail: false
         )
 
         let ubuntuHistory = makeHistory(endingAt: now, count: 450, intervalSeconds: 2, builder: makeUbuntuSnapshot)
@@ -641,10 +638,7 @@ enum PreviewFixtures {
             latestSnapshot: ubuntuLatest,
             history: ubuntuHistory,
             lastUpdated: now,
-            isVisibleInDetail: false,
-            extensionSlots: [
-                MetricExtensionSlot(id: "gpu-v2", kind: .gpu, displayTitle: "GPU 监控（V2 规划）", isAvailable: false)
-            ]
+            isVisibleInDetail: false
         )
 
         let backupState = ServerRuntimeState(

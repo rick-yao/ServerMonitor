@@ -48,10 +48,6 @@ struct ServerDetailView: View {
         runtime.history.suffix(for: selectedTimeRange, relativeTo: referenceDate)
     }
 
-    private var availableExtensionSlots: [MetricExtensionSlot] {
-        runtime.extensionSlots.filter(\.isAvailable)
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -67,11 +63,6 @@ struct ServerDetailView: View {
                         .animation(.easeInOut(duration: 0.2), value: isConnectionDegraded)
                 } else {
                     emptySnapshotPlaceholder
-                }
-
-                // V2 extension hook: renders nothing in V1 when no extension slot is available.
-                if !availableExtensionSlots.isEmpty {
-                    MetricExtensionSectionView(slots: availableExtensionSlots)
                 }
             }
             .padding(12)
@@ -164,19 +155,6 @@ struct ServerDetailView: View {
             }
             .environment(\.detailCardFillHeight, true)
             .fixedSize(horizontal: false, vertical: true)
-
-            if snapshot.gpus.hasGPU {
-                GPUModuleView(
-                    summary: snapshot.gpus,
-                    history: window,
-                    timeRange: range,
-                    referenceDate: refDate
-                )
-            }
-
-            if snapshot.containers.hasRuntime {
-                ContainerModuleView(summary: snapshot.containers)
-            }
         } else if isTwoColumnLayout {
             CpuModuleView(
                 cpu: snapshot.cpu,
@@ -231,19 +209,6 @@ struct ServerDetailView: View {
             }
             .environment(\.detailCardFillHeight, true)
             .fixedSize(horizontal: false, vertical: true)
-
-            if snapshot.gpus.hasGPU {
-                GPUModuleView(
-                    summary: snapshot.gpus,
-                    history: window,
-                    timeRange: range,
-                    referenceDate: refDate
-                )
-            }
-
-            if snapshot.containers.hasRuntime {
-                ContainerModuleView(summary: snapshot.containers)
-            }
         } else {
             CpuModuleView(
                 cpu: snapshot.cpu,
@@ -286,19 +251,20 @@ struct ServerDetailView: View {
                 summary: snapshot.processSummary,
                 processes: snapshot.topProcesses
             )
+        }
 
-            if snapshot.gpus.hasGPU {
-                GPUModuleView(
-                    summary: snapshot.gpus,
-                    history: window,
-                    timeRange: range,
-                    referenceDate: refDate
-                )
-            }
+        // Kept outside the layout-mode branch so resizing across 820pt/1140pt preserves module @State!
+        if snapshot.gpus.hasGPU {
+            GPUModuleView(
+                summary: snapshot.gpus,
+                history: window,
+                timeRange: range,
+                referenceDate: refDate
+            )
+        }
 
-            if snapshot.containers.hasRuntime {
-                ContainerModuleView(summary: snapshot.containers)
-            }
+        if snapshot.containers.hasRuntime {
+            ContainerModuleView(summary: snapshot.containers)
         }
     }
 
@@ -555,23 +521,6 @@ private struct ConnectionStatusBanner: View {
     }
 }
 
-// MARK: - V2 Extension Hook
-
-private struct MetricExtensionSectionView: View {
-    let slots: [MetricExtensionSlot]
-
-    var body: some View {
-        ForEach(slots) { slot in
-            switch slot.kind {
-            case .gpu:
-                DetailCardContainer {
-                    DetailSectionHeader(title: slot.displayTitle, systemImage: "cpu.fill")
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Shared Detail Dashboard Components
 
 private struct DetailCardFillHeightKey: EnvironmentKey {
@@ -644,37 +593,6 @@ struct DetailSectionHeader<Trailing: View>: View {
             Divider()
                 .opacity(0.45)
         }
-    }
-}
-
-struct DetailLegendDot: View {
-    let color: Color
-    let label: String
-    let value: String?
-
-    init(color: Color, label: String, value: String? = nil) {
-        self.color = color
-        self.label = label
-        self.value = value
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            if let value {
-                Text(value)
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2.5)
-        .background(Color.primary.opacity(0.045), in: Capsule())
     }
 }
 

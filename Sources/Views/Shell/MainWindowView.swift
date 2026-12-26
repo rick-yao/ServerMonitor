@@ -194,7 +194,9 @@ struct MainWindowView<DetailContent: View>: View {
                                     }
                                 )
                                 .contextMenu {
-                                    serverContextMenu(for: server)
+                                    ServerContextMenuContent(server: server, store: store) { config in
+                                        serverPendingDelete = config
+                                    }
                                 }
                         }
                     } header: {
@@ -247,48 +249,6 @@ struct MainWindowView<DetailContent: View>: View {
                 }
             }
         )
-    }
-
-    @ViewBuilder
-    private func serverContextMenu(for server: ServerRuntimeState) -> some View {
-        let isPinned = store.isServerPinned(server.id)
-        Button {
-            store.togglePinServer(id: server.id)
-        } label: {
-            Label(
-                isPinned ? "取消菜单栏置顶" : "置顶到菜单栏",
-                systemImage: isPinned ? "pin.slash" : "pin"
-            )
-        }
-
-        Divider()
-
-        Button {
-            store.reconnectServer(id: server.id)
-        } label: {
-            Label("立即重连", systemImage: "arrow.clockwise")
-        }
-
-        Button {
-            store.disconnectServer(id: server.id)
-        } label: {
-            Label("断开连接", systemImage: "bolt.slash")
-        }
-        .disabled(server.connectionState == .disconnected)
-
-        Divider()
-
-        Button {
-            store.editingServer = server.config
-        } label: {
-            Label("编辑服务器…", systemImage: "pencil")
-        }
-
-        Button(role: .destructive) {
-            serverPendingDelete = server.config
-        } label: {
-            Label("删除服务器", systemImage: "trash")
-        }
     }
 
     private func sidebarErrorBanner(_ message: String) -> some View {
@@ -375,7 +335,7 @@ struct MainWindowView<DetailContent: View>: View {
             }
 
             Button {
-                reconnectAllServers()
+                store.reconnectAllServers()
             } label: {
                 Label("全部重连", systemImage: "arrow.clockwise")
             }
@@ -398,16 +358,6 @@ struct MainWindowView<DetailContent: View>: View {
             }
             .pointingHandCursor()
             .help("添加新服务器")
-        }
-    }
-
-    private func reconnectAllServers() {
-        if store.settings.demoModeEnabled {
-            for server in store.servers where !server.connectionState.isConnected {
-                store.connectServer(id: server.id)
-            }
-        } else {
-            store.connectAllEnabled()
         }
     }
 }

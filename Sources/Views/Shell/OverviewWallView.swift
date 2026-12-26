@@ -304,37 +304,8 @@ struct OverviewWallView: View {
                             )
                         )
                         .contextMenu {
-                            let isPinned = store.isServerPinned(server.id)
-                            Button {
-                                store.togglePinServer(id: server.id)
-                            } label: {
-                                Label(
-                                    isPinned ? "取消菜单栏置顶" : "置顶到菜单栏",
-                                    systemImage: isPinned ? "pin.slash" : "pin"
-                                )
-                            }
-                            Divider()
-                            Button {
-                                store.reconnectServer(id: server.id)
-                            } label: {
-                                Label("立即重连", systemImage: "arrow.clockwise")
-                            }
-                            Button {
-                                store.disconnectServer(id: server.id)
-                            } label: {
-                                Label("断开连接", systemImage: "bolt.slash")
-                            }
-                            .disabled(server.connectionState == .disconnected)
-                            Divider()
-                            Button {
-                                store.editingServer = server.config
-                            } label: {
-                                Label("编辑服务器…", systemImage: "pencil")
-                            }
-                            Button(role: .destructive) {
-                                serverPendingDelete = server.config
-                            } label: {
-                                Label("删除服务器", systemImage: "trash")
+                            ServerContextMenuContent(server: server, store: store) { config in
+                                serverPendingDelete = config
                             }
                         }
                     }
@@ -557,20 +528,8 @@ private struct ServerOverviewCard: View {
                 }
 
                 let pct = (server.latestSnapshot?.memory.usedPercent ?? 0) / 100.0
-                let clamped = min(1.0, max(0.0, pct))
                 let fillColor = usageTint(for: server.latestSnapshot?.memory.usedPercent ?? 0)
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.08))
-                    if clamped > 0 {
-                        Capsule()
-                            .fill(fillColor.gradient)
-                            .scaleEffect(x: max(0.02, clamped), y: 1, anchor: .leading)
-                    }
-                }
-                .clipShape(Capsule())
-                .frame(height: 6)
+                CapsuleProgressBar(ratio: pct, tint: fillColor, height: 6, useGradient: true)
             }
         }
         .opacity(isLive ? 1.0 : 0.48)
@@ -738,14 +697,7 @@ private struct ServerOverviewCard: View {
     }
 
     private func usageTint(for percent: Double) -> Color {
-        switch percent {
-        case 85...:
-            return .red
-        case 65..<85:
-            return .orange
-        default:
-            return .accentColor
-        }
+        MetricPalette.usageColor(percent, warning: 65, critical: 85, normal: .accentColor)
     }
 }
 

@@ -289,13 +289,6 @@ struct GPUModuleView: View {
                             .foregroundStyle(.teal)
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                    )
                 }
                 .transaction { $0.animation = nil }
                 .frame(
@@ -308,18 +301,7 @@ struct GPUModuleView: View {
     }
 
     private func progressBar(ratio: Double, tint: Color) -> some View {
-        let clamped = min(1.0, max(0.0, ratio))
-        return ZStack(alignment: .leading) {
-            Capsule()
-                .fill(Color.primary.opacity(0.08))
-            if clamped > 0.002 {
-                Capsule()
-                    .fill(tint.gradient)
-                    .scaleEffect(x: max(0.015, clamped), y: 1, anchor: .leading)
-            }
-        }
-        .clipShape(Capsule())
-        .frame(height: 6)
+        CapsuleProgressBar(ratio: ratio, tint: tint, height: 6, useGradient: true)
     }
 
     private func badgePill(_ text: String, tint: Color) -> some View {
@@ -347,9 +329,7 @@ struct GPUModuleView: View {
     }
 
     private func usageColor(_ percent: Double) -> Color {
-        if percent >= 88 { return .red }
-        if percent >= 68 { return .orange }
-        return .teal
+        MetricPalette.usageColor(percent, warning: 68, critical: 88, normal: .teal)
     }
 
     private func engineTint(_ id: String, percent: Double) -> Color {

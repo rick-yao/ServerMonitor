@@ -144,17 +144,7 @@ struct DiskModuleView: View {
                     .frame(width: 54, alignment: .trailing)
             }
 
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.08))
-                if ratio > 0.002 {
-                    Capsule()
-                        .fill(usageColor)
-                        .scaleEffect(x: max(0.015, ratio), y: 1, anchor: .leading)
-                }
-            }
-            .clipShape(Capsule())
-            .frame(height: 5)
+            CapsuleProgressBar(ratio: ratio, tint: usageColor, height: 5)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -163,9 +153,7 @@ struct DiskModuleView: View {
     }
 
     private func mountUsageColor(_ percent: Double) -> Color {
-        if percent >= 90 { return .red }
-        if percent >= 80 { return .orange }
-        return .green
+        MetricPalette.usageColor(percent, warning: 80, critical: 90, normal: .green)
     }
 
     // MARK: - Disk I/O Chart
@@ -202,13 +190,6 @@ struct DiskModuleView: View {
                             .foregroundStyle(.orange)
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                    )
                 }
                 .transaction { $0.animation = nil }
                 .frame(height: 98)

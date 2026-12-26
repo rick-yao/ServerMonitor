@@ -385,7 +385,7 @@ struct BasicInfoHeaderView: View {
 
 /// Auto-wrapping horizontal flow layout so metadata chips wrap cleanly to additional lines
 /// instead of truncating into ellipses when fonts are larger or the window is narrower.
-private struct MetadataFlowLayout: Layout {
+struct MetadataFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 8
     var verticalSpacing: CGFloat = 6
 

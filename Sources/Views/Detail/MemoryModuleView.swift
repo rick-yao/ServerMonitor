@@ -8,9 +8,7 @@ struct MemoryModuleView: View {
     let referenceDate: Date
 
     private var usedAccentColor: Color {
-        if memory.usedPercent >= 90 { return .red }
-        if memory.usedPercent >= 80 { return .orange }
-        return .blue
+        MetricPalette.usageColor(memory.usedPercent, warning: 80, critical: 90, normal: .blue)
     }
 
     private var swapAccentColor: Color {
@@ -90,18 +88,11 @@ struct MemoryModuleView: View {
                         .foregroundStyle(.secondary)
 
                     if memory.hasSwap {
-                        let swapRatio = min(1, max(0, memory.swapUsedPercent / 100))
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.primary.opacity(0.08))
-                            if swapRatio > 0.002 {
-                                Capsule()
-                                    .fill(swapAccentColor)
-                                    .scaleEffect(x: max(0.02, swapRatio), y: 1, anchor: .leading)
-                            }
-                        }
-                        .clipShape(Capsule())
-                        .frame(height: 5.5)
+                        CapsuleProgressBar(
+                            ratio: memory.swapUsedPercent / 100.0,
+                            tint: swapAccentColor,
+                            height: 5.5
+                        )
 
                         Text("\(formatBytes(memory.swapUsedBytes)) / \(formatBytes(memory.swapTotalBytes))")
                             .font(AppTypography.codeMeta)
@@ -207,13 +198,6 @@ struct MemoryModuleView: View {
                             .foregroundStyle(.orange)
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                    )
                 }
                 .transaction { $0.animation = nil }
                 .frame(minHeight: 108, idealHeight: 108, maxHeight: .infinity)

@@ -154,10 +154,11 @@ final class MonitorStore {
             return
         }
 
+        // Capture target group metadata BEFORE removing `fromIndex` so downward drags don't shift indices.
+        let targetConfig = ordered[toIndex].config
         let moved = ordered.remove(at: fromIndex)
-        let targetGroup = ordered[min(toIndex, ordered.count - 1)].config.group
-        if moved.config.displayGroup != ordered[min(toIndex, ordered.count - 1)].config.displayGroup {
-            moved.config.group = targetGroup
+        if moved.config.displayGroup != targetConfig.displayGroup {
+            moved.config.group = targetConfig.group
         }
         ordered.insert(moved, at: toIndex)
 
@@ -167,6 +168,17 @@ final class MonitorStore {
         servers = ordered
         rebuildServerIndex()
         persistServersIfNeeded()
+    }
+
+    /// Reconnects all enabled servers (or disconnected demo servers when in demo mode).
+    func reconnectAllServers() {
+        if settings.demoModeEnabled {
+            for server in servers where !server.connectionState.isConnected {
+                connectServer(id: server.id)
+            }
+        } else {
+            connectAllEnabled()
+        }
     }
 
     /// Enforces single-pin semantics: pins `id` (replacing any previously pinned server), or unpins if already pinned.
@@ -840,23 +852,51 @@ final class MonitorStore {
     }
 
     func exportLiveSnapshot() -> IPCProcessLiveSnapshot {
+        let pinnedID = settings.pinnedMenuBarServerID
         let items = servers.map { server in
             let statusKind: String
+            var reconnectAttempt: Int?
+            var reconnectNextRetrySeconds: Int?
+            var hostKeyChallenge: HostKeyChallenge?
+
             switch server.connectionState {
-            case .connected: statusKind = "connected"
-            case .connecting: statusKind = "connecting"
-            case .reconnecting: statusKind = "reconnecting"
-            case .awaitingHostKey: statusKind = "awaitingHostKey"
-            case .failed: statusKind = "failed"
-            case .disconnected: statusKind = "disconnected"
+            case .connected:
+                statusKind = "connected"
+            case .connecting:
+                statusKind = "connecting"
+            case .reconnecting(let attempt, let nextRetry, _):
+                statusKind = "reconnecting"
+                reconnectAttempt = attempt
+                reconnectNextRetrySeconds = nextRetry
+            case .awaitingHostKey(let challenge):
+                statusKind = "awaitingHostKey"
+                hostKeyChallenge = challenge
+            case .failed:
+                statusKind = "failed"
+            case .disconnected:
+                statusKind = "disconnected"
             }
+
+            // Strip heavy UI-only arrays (per-core CPU bars & Top 20 process table) from IPC payload;
+            // the resident menu bar popover only displays summary metrics, GPUs, and containers.
+            let slimSnapshot: MetricSnapshot? = server.latestSnapshot.map { snap in
+                var slim = snap
+                slim.cpu.perCoreUsage = []
+                slim.topProcesses = []
+                return slim
+            }
+
+            let includeStatic = (pinnedID == nil || server.id == pinnedID)
             return IPCProcessLiveSnapshot.ServerItem(
                 id: server.id,
                 statusKind: statusKind,
                 statusLabel: server.connectionState.statusLabel,
                 errorDetail: server.connectionState.errorDetail,
-                staticInfo: server.staticInfo,
-                latestSnapshot: server.latestSnapshot
+                reconnectAttempt: reconnectAttempt,
+                reconnectNextRetrySeconds: reconnectNextRetrySeconds,
+                hostKeyChallenge: hostKeyChallenge,
+                staticInfo: includeStatic ? server.staticInfo : nil,
+                latestSnapshot: slimSnapshot
             )
         }
         return IPCProcessLiveSnapshot(servers: items)
@@ -873,7 +913,17 @@ final class MonitorStore {
             case "connecting":
                 server.connectionState = .connecting
             case "reconnecting":
-                server.connectionState = .reconnecting(attempt: 1, nextRetrySeconds: 2, lastError: item.errorDetail ?? "")
+                server.connectionState = .reconnecting(
+                    attempt: item.reconnectAttempt ?? 1,
+                    nextRetrySeconds: item.reconnectNextRetrySeconds ?? 2,
+                    lastError: item.errorDetail ?? ""
+                )
+            case "awaitingHostKey":
+                if let challenge = item.hostKeyChallenge {
+                    server.connectionState = .awaitingHostKey(challenge)
+                } else {
+                    server.connectionState = .disconnected
+                }
             case "failed":
                 server.connectionState = .failed(item.errorDetail ?? item.statusLabel)
             default:

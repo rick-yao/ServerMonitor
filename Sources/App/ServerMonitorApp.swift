@@ -15,6 +15,8 @@ import SwiftUI
 enum ServerMonitorLauncher {
     @MainActor
     static func main() {
+        // Prevent abrupt SIGPIPE process termination if an ssh/ssh-keygen child exits mid-stdin write.
+        signal(SIGPIPE, SIG_IGN)
         AppDelegateHelpers.disableSystemAutoFillHeuristics()
         let args = ProcessInfo.processInfo.arguments
         let isUIWorker = args.contains("--ui-window") || args.contains("--ui-settings")

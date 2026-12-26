@@ -292,92 +292,98 @@ final class HostKeyVerifier: HostKeyVerifying, @unchecked Sendable {
         arguments: [String],
         stdinData: Data?
     ) async throws -> LocalCommandOutput {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executablePath)
-            process.arguments = arguments
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
 
-            let stdoutPipe = Pipe()
-            let stderrPipe = Pipe()
-            process.standardOutput = stdoutPipe
-            process.standardError = stderrPipe
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                process.standardOutput = stdoutPipe
+                process.standardError = stderrPipe
 
-            let stdinPipe: Pipe?
-            if stdinData != nil {
-                let pipe = Pipe()
-                process.standardInput = pipe
-                stdinPipe = pipe
-            } else {
-                process.standardInput = FileHandle.nullDevice
-                stdinPipe = nil
-            }
+                let stdinPipe: Pipe?
+                if stdinData != nil {
+                    let pipe = Pipe()
+                    process.standardInput = pipe
+                    stdinPipe = pipe
+                } else {
+                    process.standardInput = FileHandle.nullDevice
+                    stdinPipe = nil
+                }
 
-            let stdoutBox = LockedDataBox()
-            let stderrBox = LockedDataBox()
+                let stdoutBox = LockedDataBox()
+                let stderrBox = LockedDataBox()
 
-            let stdoutReader = NonBlockingPipeReader(handle: stdoutPipe.fileHandleForReading)
-            let stderrReader = NonBlockingPipeReader(handle: stderrPipe.fileHandleForReading)
+                let stdoutReader = NonBlockingPipeReader(handle: stdoutPipe.fileHandleForReading)
+                let stderrReader = NonBlockingPipeReader(handle: stderrPipe.fileHandleForReading)
 
-            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                switch stdoutReader.readAvailable() {
-                case .data(let chunk):
-                    stdoutBox.append(chunk)
-                case .wouldBlock:
-                    break
-                case .eofOrClosed:
-                    handle.readabilityHandler = nil
+                stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+                    switch stdoutReader.readAvailable() {
+                    case .data(let chunk):
+                        stdoutBox.append(chunk)
+                    case .wouldBlock:
+                        break
+                    case .eofOrClosed:
+                        handle.readabilityHandler = nil
+                    }
+                }
+
+                stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                    switch stderrReader.readAvailable() {
+                    case .data(let chunk):
+                        stderrBox.append(chunk)
+                    case .wouldBlock:
+                        break
+                    case .eofOrClosed:
+                        handle.readabilityHandler = nil
+                    }
+                }
+
+                process.terminationHandler = { proc in
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+
+                    let remainingOut = stdoutReader.drainRemaining()
+                    if !remainingOut.isEmpty {
+                        stdoutBox.append(remainingOut)
+                    }
+                    let remainingErr = stderrReader.drainRemaining()
+                    if !remainingErr.isEmpty {
+                        stderrBox.append(remainingErr)
+                    }
+                    stdoutReader.close()
+                    stderrReader.close()
+
+                    let output = LocalCommandOutput(
+                        terminationStatus: proc.terminationStatus,
+                        stdout: String(decoding: stdoutBox.snapshot(), as: UTF8.self),
+                        stderr: String(decoding: stderrBox.snapshot(), as: UTF8.self)
+                    )
+                    continuation.resume(returning: output)
+                }
+
+                do {
+                    try process.run()
+                    if let stdinData, let stdinPipe {
+                        try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                        try? stdinPipe.fileHandleForWriting.close()
+                    }
+                } catch {
+                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    try? stdoutPipe.fileHandleForReading.close()
+                    try? stderrPipe.fileHandleForReading.close()
+                    if let stdinPipe {
+                        try? stdinPipe.fileHandleForWriting.close()
+                    }
+                    continuation.resume(throwing: error)
                 }
             }
-
-            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                switch stderrReader.readAvailable() {
-                case .data(let chunk):
-                    stderrBox.append(chunk)
-                case .wouldBlock:
-                    break
-                case .eofOrClosed:
-                    handle.readabilityHandler = nil
-                }
-            }
-
-            process.terminationHandler = { proc in
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-
-                let remainingOut = stdoutReader.drainRemaining()
-                if !remainingOut.isEmpty {
-                    stdoutBox.append(remainingOut)
-                }
-                let remainingErr = stderrReader.drainRemaining()
-                if !remainingErr.isEmpty {
-                    stderrBox.append(remainingErr)
-                }
-                stdoutReader.close()
-                stderrReader.close()
-
-                let output = LocalCommandOutput(
-                    terminationStatus: proc.terminationStatus,
-                    stdout: String(decoding: stdoutBox.snapshot(), as: UTF8.self),
-                    stderr: String(decoding: stderrBox.snapshot(), as: UTF8.self)
-                )
-                continuation.resume(returning: output)
-            }
-
-            do {
-                try process.run()
-                if let stdinData, let stdinPipe {
-                    try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
-                    try? stdinPipe.fileHandleForWriting.close()
-                }
-            } catch {
-                stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                stderrPipe.fileHandleForReading.readabilityHandler = nil
-                try? stdoutPipe.fileHandleForReading.close()
-                try? stderrPipe.fileHandleForReading.close()
-                if let stdinPipe {
-                    try? stdinPipe.fileHandleForWriting.close()
-                }
-                continuation.resume(throwing: error)
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
             }
         }
     }
