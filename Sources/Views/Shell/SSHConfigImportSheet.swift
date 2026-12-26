@@ -266,6 +266,7 @@ private struct SSHImportHostRow: View {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
+        .pointingHandCursor(!isAlreadyAdded)
         .onTapGesture {
             guard !isAlreadyAdded else { return }
             isSelected.toggle()

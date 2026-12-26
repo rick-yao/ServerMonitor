@@ -198,6 +198,7 @@ struct OverviewWallView: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .frame(minWidth: 185, maxWidth: 230)
+        .pointingHandCursor()
     }
 
     private func summarySearchField(width: CGFloat?) -> some View {
@@ -219,6 +220,7 @@ struct OverviewWallView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
             }
         }
         .padding(.horizontal, 10)
@@ -388,6 +390,7 @@ private struct ServerOverviewCard: View {
                 .allowsHitTesting(false)
         }
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pointingHandCursor()
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.15)) {
                 isHovering = hovering
@@ -433,6 +436,7 @@ private struct ServerOverviewCard: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
                 .opacity(isPinned || isHovering ? 1 : 0.45)
                 .help(isPinned ? "取消菜单栏置顶" : "置顶到菜单栏（仅可置顶 1 台）")
 

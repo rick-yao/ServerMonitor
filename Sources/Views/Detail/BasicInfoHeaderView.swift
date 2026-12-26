@@ -211,6 +211,7 @@ struct BasicInfoHeaderView: View {
             .pickerStyle(.segmented)
             .controlSize(.small)
             .frame(width: 192)
+            .pointingHandCursor()
             .help("切换下方所有实时趋势图的时间窗口")
 
             let isPinned = store.isServerPinned(runtime.id)
@@ -319,6 +320,7 @@ struct BasicInfoHeaderView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointingHandCursor()
             .onHover { hovering in
                 if hovering {
                     hoveredItemID = id

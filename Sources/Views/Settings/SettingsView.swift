@@ -86,6 +86,7 @@ struct SettingsView: View {
                             store.openSystemLoginItemsSettings()
                         }
                         .controlSize(.small)
+                        .pointingHandCursor()
                     }
                 } else if let error = store.launchAtLoginError {
                     Text(error)

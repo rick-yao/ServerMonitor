@@ -280,6 +280,7 @@ struct ContainerModuleView: View {
         .labelsHidden()
         .controlSize(.small)
         .frame(width: 186)
+        .pointingHandCursor()
     }
 
     private func searchField(width: CGFloat?) -> some View {
@@ -301,6 +302,7 @@ struct ContainerModuleView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
             }
         }
         .padding(.horizontal, 8)
@@ -404,6 +406,7 @@ struct ContainerModuleView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointingHandCursor()
     }
 
     private var sortChevron: some View {

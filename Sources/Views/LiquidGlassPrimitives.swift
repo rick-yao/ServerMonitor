@@ -154,29 +154,41 @@ extension View {
     }
 
     /// Applies `.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)` on macOS 26+,
-    /// falling back to `.bordered` / `.borderedProminent` on macOS 15.
+    /// falling back to `.bordered` / `.borderedProminent` on macOS 15, with pointing-hand cursor.
     @ViewBuilder
     func liquidGlassButton(prominent: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if prominent {
                 self.buttonStyle(.glassProminent)
+                    .pointingHandCursor()
             } else {
                 self.buttonStyle(.glass)
+                    .pointingHandCursor()
             }
         } else {
             if prominent {
                 self.buttonStyle(.borderedProminent)
+                    .pointingHandCursor()
             } else {
                 self.buttonStyle(.bordered)
+                    .pointingHandCursor()
             }
         }
         #else
         if prominent {
             self.buttonStyle(.borderedProminent)
+                .pointingHandCursor()
         } else {
             self.buttonStyle(.bordered)
+                .pointingHandCursor()
         }
         #endif
+    }
+
+    /// Shows the native macOS pointing-hand cursor (`cursor: pointer`) on hover via SwiftUI's
+    /// macOS 15+ `.pointerStyle(.link)` — zero `NSView` overhead, never stuck, never blocks clicks/drags.
+    func pointingHandCursor(_ enabled: Bool = true) -> some View {
+        self.pointerStyle(enabled ? .link : .default)
     }
 }

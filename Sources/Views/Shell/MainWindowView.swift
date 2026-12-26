@@ -156,6 +156,7 @@ struct MainWindowView<DetailContent: View>: View {
                 overviewRow
                     .tag(SidebarSelection.overview)
                     .contentShape(Rectangle())
+                    .pointingHandCursor()
                     .simultaneousGesture(
                         TapGesture().onEnded {
                             store.selectSidebarItem(.overview)
@@ -186,6 +187,7 @@ struct MainWindowView<DetailContent: View>: View {
                             )
                                 .tag(SidebarSelection.server(server.id))
                                 .contentShape(Rectangle())
+                                .pointingHandCursor()
                                 .simultaneousGesture(
                                     TapGesture().onEnded {
                                         store.selectSidebarItem(.server(server.id))
@@ -308,6 +310,7 @@ struct MainWindowView<DetailContent: View>: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            .pointingHandCursor()
             .help("关闭提示")
         }
         .padding(10)
@@ -367,6 +370,7 @@ struct MainWindowView<DetailContent: View>: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .pointingHandCursor()
                 .help("当前处于演示模式，点击切换或打开设置")
             }
 
@@ -375,6 +379,7 @@ struct MainWindowView<DetailContent: View>: View {
             } label: {
                 Label("全部重连", systemImage: "arrow.clockwise")
             }
+            .pointingHandCursor(!store.servers.isEmpty)
             .help("重新连接所有已启用的服务器")
             .disabled(store.servers.isEmpty)
 
@@ -383,6 +388,7 @@ struct MainWindowView<DetailContent: View>: View {
             } label: {
                 Label("导入 SSH Config", systemImage: "square.and.arrow.down")
             }
+            .pointingHandCursor()
             .help("从 ~/.ssh/config 导入服务器")
 
             Button {
@@ -390,6 +396,7 @@ struct MainWindowView<DetailContent: View>: View {
             } label: {
                 Label("添加服务器", systemImage: "plus")
             }
+            .pointingHandCursor()
             .help("添加新服务器")
         }
     }

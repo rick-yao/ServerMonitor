@@ -75,11 +75,13 @@ struct NetworkModuleView: View {
                         .pickerStyle(.menu)
                         .controlSize(.mini)
                         .frame(maxWidth: 112, alignment: .trailing)
+                        .pointingHandCursor()
 
                         Toggle("虚拟", isOn: $showVirtualInterfaces)
                             .toggleStyle(.checkbox)
                             .controlSize(.mini)
                             .font(.caption2)
+                            .pointingHandCursor()
                             .help("显示 lo / docker / veth 等虚拟网卡")
                     }
                 }
@@ -304,6 +306,7 @@ struct NetworkModuleView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .pointingHandCursor()
                     .help("\(iface.name) · 开机累计 ↓\(formatBytes(iface.bootRxBytes)) ↑\(formatBytes(iface.bootTxBytes))")
                 }
             }

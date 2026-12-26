@@ -22,7 +22,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         fillColor: NSColor.systemOrange.withAlphaComponent(0.14)
     )
     private let bodyContainer = NSStackView()
-    private let reconnectButton = NSButton(title: "重连", target: nil, action: nil)
+    private let reconnectButton = AppKitPointerButton(title: "重连", target: nil, action: nil)
 
     private var savedContainerScrollY: CGFloat = 0
     private weak var activeContainerScrollView: NSScrollView?
@@ -223,12 +223,12 @@ final class AppKitMenuBarPopoverController: NSViewController {
         reconnectButton.target = self
         reconnectButton.action = #selector(handleReconnectPinnedOrAll)
 
-        let settingsBtn = NSButton(title: "设置…", target: self, action: #selector(handleOpenSettings))
+        let settingsBtn = AppKitPointerButton(title: "设置…", target: self, action: #selector(handleOpenSettings))
         settingsBtn.isBordered = false
         settingsBtn.font = AppKitTypography.popoverButton
         settingsBtn.contentTintColor = .labelColor
 
-        let quitBtn = NSButton(title: "退出", target: self, action: #selector(handleQuit))
+        let quitBtn = AppKitPointerButton(title: "退出", target: self, action: #selector(handleQuit))
         quitBtn.isBordered = false
         quitBtn.font = AppKitTypography.popoverButton
         quitBtn.contentTintColor = .secondaryLabelColor
@@ -251,7 +251,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
     }
 
     private func makeToolbarButton(title: String, symbol: String, action: Selector) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: action)
+        let btn = AppKitPointerButton(title: title, target: self, action: action)
         btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .medium))
         btn.imagePosition = .imageLeading
@@ -276,7 +276,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         label.font = AppKitTypography.popoverLabel
         label.textColor = .secondaryLabelColor
 
-        let btn = NSButton(title: "打开主窗口添加", target: self, action: #selector(handleOpenMainWindow))
+        let btn = AppKitPointerButton(title: "打开主窗口添加", target: self, action: #selector(handleOpenMainWindow))
         btn.bezelStyle = .rounded
         btn.keyEquivalent = "\r"
         btn.controlSize = .small
@@ -316,7 +316,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         subtitle.alignment = .center
         subtitle.maximumNumberOfLines = 2
 
-        let btn = NSButton(title: "前往主窗口置顶", target: self, action: #selector(handleOpenMainWindow))
+        let btn = AppKitPointerButton(title: "前往主窗口置顶", target: self, action: #selector(handleOpenMainWindow))
         btn.bezelStyle = .rounded
         btn.controlSize = .small
 
@@ -1063,6 +1063,11 @@ private final class AppKitClickableGlassContentView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func resetCursorRects() {
+        discardCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
     override func mouseUp(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
         if bounds.contains(loc) {
@@ -1181,6 +1186,14 @@ private final class AppKitProgressBar: NSView {
     }
 }
 
+private final class AppKitPointerButton: NSButton {
+    override func resetCursorRects() {
+        discardCursorRects()
+        guard isEnabled else { return }
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
 private final class AppKitActionButton: NSButton {
     private let onAction: () -> Void
 
@@ -1203,6 +1216,12 @@ private final class AppKitActionButton: NSButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        discardCursorRects()
+        guard isEnabled else { return }
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
 
     @objc private func handlePress() {
         onAction()

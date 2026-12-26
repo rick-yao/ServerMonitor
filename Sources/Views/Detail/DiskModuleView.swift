@@ -50,6 +50,7 @@ struct DiskModuleView: View {
                         .toggleStyle(.checkbox)
                         .controlSize(.mini)
                         .font(.caption2)
+                        .pointingHandCursor()
                 }
 
                 // Inline real-time Read / Write speed pills

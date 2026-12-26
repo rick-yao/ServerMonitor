@@ -224,6 +224,7 @@ struct ProcessThreadModuleView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointingHandCursor()
     }
 
     private var sortChevron: some View {
