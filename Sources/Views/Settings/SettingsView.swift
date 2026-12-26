@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -24,7 +25,13 @@ struct SettingsView: View {
                     Label("菜单栏", systemImage: "menubar.rectangle")
                 }
         }
-        .frame(width: 520, height: 390)
+        .frame(width: 520, height: 430)
+        .onAppear {
+            store.refreshLaunchAtLoginStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            store.refreshLaunchAtLoginStatus()
+        }
     }
 
     // MARK: - 通用
@@ -52,7 +59,32 @@ struct SettingsView: View {
                 }
             }
 
-            Section("窗口与后台运行") {
+            Section("启动与后台运行") {
+                Toggle(
+                    "开机时自动启动 ServerMonitor",
+                    isOn: Binding(
+                        get: { store.launchAtLoginStatus.isEnabled },
+                        set: { store.setLaunchAtLogin($0) }
+                    )
+                )
+
+                if store.launchAtLoginStatus == .requiresApproval {
+                    HStack(spacing: 8) {
+                        Text("需要在「系统设置 → 通用 → 登录项与扩展」中允许 ServerMonitor 开机启动。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Spacer(minLength: 4)
+                        Button("打开系统设置…") {
+                            store.openSystemLoginItemsSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                } else if let error = store.launchAtLoginError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
                 Toggle("关闭主窗口时保持菜单栏后台运行", isOn: $store.settings.keepRunningOnWindowClose)
                 Text("开启后关闭主窗口会自动隐藏 Dock 图标，后续可通过顶部菜单栏图标重新进入主窗口。")
                     .font(.caption)

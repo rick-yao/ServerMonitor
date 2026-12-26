@@ -119,6 +119,27 @@ protocol SSHSessionFactory: Sendable {
     ) -> any SSHMonitoringSession
 }
 
+// MARK: - Launch at Login
+
+/// Normalized state of macOS "Open at Login" registration.
+enum LaunchAtLoginStatus: Equatable, Sendable {
+    case enabled
+    case disabled
+    case requiresApproval
+    case unavailable
+
+    var isEnabled: Bool {
+        self == .enabled || self == .requiresApproval
+    }
+}
+
+/// Manages macOS login item registration (`SMAppService.mainApp`).
+protocol LaunchAtLoginManaging: Sendable {
+    func currentStatus() -> LaunchAtLoginStatus
+    func setEnabled(_ enabled: Bool) throws -> LaunchAtLoginStatus
+    func openSystemSettingsLoginItems()
+}
+
 // MARK: - Dependency Injection Container
 
 /// Aggregates backend services consumed by `MonitorStore`.
@@ -128,19 +149,22 @@ struct MonitorServices: Sendable {
     var sshConfigImporter: any SSHConfigImporting
     var hostKeyVerifier: any HostKeyVerifying
     var sessionFactory: any SSHSessionFactory
+    var launchAtLoginManager: any LaunchAtLoginManaging
 
     init(
         configStore: any ServerConfigStoring,
         keychainStore: any KeychainStoring,
         sshConfigImporter: any SSHConfigImporting,
         hostKeyVerifier: any HostKeyVerifying,
-        sessionFactory: any SSHSessionFactory
+        sessionFactory: any SSHSessionFactory,
+        launchAtLoginManager: any LaunchAtLoginManaging = StubLaunchAtLoginManager()
     ) {
         self.configStore = configStore
         self.keychainStore = keychainStore
         self.sshConfigImporter = sshConfigImporter
         self.hostKeyVerifier = hostKeyVerifier
         self.sessionFactory = sessionFactory
+        self.launchAtLoginManager = launchAtLoginManager
     }
 
     static let stub = MonitorServices(
@@ -148,7 +172,8 @@ struct MonitorServices: Sendable {
         keychainStore: StubKeychainStore(),
         sshConfigImporter: StubSSHConfigImporter(),
         hostKeyVerifier: StubHostKeyVerifier(),
-        sessionFactory: StubSSHSessionFactory()
+        sessionFactory: StubSSHSessionFactory(),
+        launchAtLoginManager: StubLaunchAtLoginManager()
     )
 }
 
@@ -243,4 +268,26 @@ struct StubSSHSessionFactory: SSHSessionFactory {
     ) -> any SSHMonitoringSession {
         StubSSHMonitoringSession(serverId: config.id)
     }
+}
+
+final class StubLaunchAtLoginManager: LaunchAtLoginManaging, @unchecked Sendable {
+    private let lock = NSLock()
+    private var status: LaunchAtLoginStatus
+
+    init(initialStatus: LaunchAtLoginStatus = .disabled) {
+        self.status = initialStatus
+    }
+
+    func currentStatus() -> LaunchAtLoginStatus {
+        lock.withLock { status }
+    }
+
+    func setEnabled(_ enabled: Bool) throws -> LaunchAtLoginStatus {
+        lock.withLock {
+            status = enabled ? .enabled : .disabled
+            return status
+        }
+    }
+
+    func openSystemSettingsLoginItems() {}
 }

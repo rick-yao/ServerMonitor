@@ -362,4 +362,68 @@ struct MonitorStoreTests {
         #expect(factory.sessions.count == 2)
         #expect(factory.sessions.allSatisfy { $0.toggledProcessCount == 0 })
     }
+
+    @Test("Launch at login toggle updates status and preserves real status on error")
+    @MainActor
+    func launchAtLoginToggleAndErrorHandling() {
+        enum FakeError: LocalizedError {
+            case denied
+            var errorDescription: String? { "权限被拒绝" }
+        }
+
+        final class MockLaunchManager: LaunchAtLoginManaging, @unchecked Sendable {
+            private let lock = NSLock()
+            private var status: LaunchAtLoginStatus = .disabled
+            var shouldThrow = false
+
+            func currentStatus() -> LaunchAtLoginStatus {
+                lock.withLock { status }
+            }
+
+            func setEnabled(_ enabled: Bool) throws -> LaunchAtLoginStatus {
+                if shouldThrow {
+                    throw FakeError.denied
+                }
+                return lock.withLock {
+                    status = enabled ? .enabled : .disabled
+                    return status
+                }
+            }
+
+            func openSystemSettingsLoginItems() {}
+        }
+
+        let suiteName = "test.servermonitor.login.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = MockLaunchManager()
+        let services = MonitorServices(
+            configStore: StubServerConfigStore(),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory(),
+            launchAtLoginManager: manager
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        let store = MonitorStore(services: services, settings: settings)
+
+        #expect(store.launchAtLoginStatus == .disabled)
+        #expect(store.launchAtLoginError == nil)
+
+        store.setLaunchAtLogin(true)
+        #expect(store.launchAtLoginStatus == .enabled)
+        #expect(store.launchAtLoginError == nil)
+
+        manager.shouldThrow = true
+        store.setLaunchAtLogin(false)
+        #expect(store.launchAtLoginStatus == .enabled)
+        #expect(store.launchAtLoginError?.contains("权限被拒绝") == true)
+
+        manager.shouldThrow = false
+        store.setLaunchAtLogin(false)
+        #expect(store.launchAtLoginStatus == .disabled)
+        #expect(store.launchAtLoginError == nil)
+    }
 }

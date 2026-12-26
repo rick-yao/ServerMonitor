@@ -30,7 +30,8 @@ extension MonitorServices {
             keychainStore: keychainService,
             sshConfigImporter: SSHConfigParser(),
             hostKeyVerifier: hostKeyVerifier,
-            sessionFactory: sessionFactory
+            sessionFactory: sessionFactory,
+            launchAtLoginManager: LaunchAtLoginService()
         )
     }
 }
@@ -51,6 +52,8 @@ final class MonitorStore {
     var isShowingSSHImport: Bool = false
     var discoveredSSHHosts: [SSHConfigHostEntry] = []
     var lastErrorMessage: String?
+    var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
+    var launchAtLoginError: String?
 
     // MARK: - Private Runtime State
 
@@ -73,6 +76,7 @@ final class MonitorStore {
         self.services = services
         self.settings = settings
         self.initialDemoSelectIndex = initialDemoSelectIndex
+        self.launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
     }
 
     /// Extracts an optional `--demo-select=<index>` integer from process launch arguments.
@@ -190,6 +194,27 @@ final class MonitorStore {
     /// Allows replacing backend services before bootstrap.
     func configureServices(_ services: MonitorServices) {
         self.services = services
+        self.launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
+    }
+
+    // MARK: - Launch at Login
+
+    func refreshLaunchAtLoginStatus() {
+        launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            launchAtLoginStatus = try services.launchAtLoginManager.setEnabled(enabled)
+        } catch {
+            launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
+            launchAtLoginError = (enabled ? "开启开机自启失败：" : "关闭开机自启失败：") + error.localizedDescription
+        }
+    }
+
+    func openSystemLoginItemsSettings() {
+        services.launchAtLoginManager.openSystemSettingsLoginItems()
     }
 
     func bootstrap() {
