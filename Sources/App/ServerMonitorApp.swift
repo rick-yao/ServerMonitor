@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Bridges macOS window-close lifecycle, app hide/unhide, termination cleanup,
-/// and system sleep/wake notifications into `MonitorStore`.
+/// Bridges macOS window-close lifecycle, Dock visibility, app hide/unhide,
+/// termination cleanup, and system sleep/wake notifications into `MonitorStore`.
 final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     @MainActor weak var monitorStore: MonitorStore?
     private var sleepObserver: NSObjectProtocol?
@@ -53,6 +53,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
                 self?.monitorStore?.handleMainWindowDidShow()
             }
         }
+
+        appCenter.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+    }
+
+    @objc
+    @MainActor
+    private func handleWindowWillClose(_ notification: Notification) {
+        let closingWindow = notification.object as? NSWindow
+        if let closingWindow, !isRegularAppWindow(closingWindow) {
+            return
+        }
+        let closingWindowNumber = closingWindow?.windowNumber
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            self?.hideDockIconIfNoRegularWindowsOpen(excludingWindowNumber: closingWindowNumber)
+        }
+    }
+
+    @MainActor
+    func ensureRegularActivationPolicyIfNeeded() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+
+    @MainActor
+    func hideDockIconIfNoRegularWindowsOpen(excludingWindowNumber: Int? = nil) {
+        guard let store = monitorStore else { return }
+        guard store.settings.keepRunningOnWindowClose,
+              store.settings.showMenuBarIcon else {
+            return
+        }
+        guard !hasOpenRegularWindow(excludingWindowNumber: excludingWindowNumber) else {
+            return
+        }
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    @MainActor
+    private func hasOpenRegularWindow(excludingWindowNumber: Int? = nil) -> Bool {
+        NSApp.windows.contains { window in
+            if let excludingWindowNumber, window.windowNumber == excludingWindowNumber {
+                return false
+            }
+            return isRegularAppWindow(window)
+                && (window.isVisible || window.isMiniaturized)
+        }
+    }
+
+    @MainActor
+    private func isRegularAppWindow(_ window: NSWindow) -> Bool {
+        if let rawID = window.identifier?.rawValue,
+           rawID.hasPrefix("main") || rawID.localizedCaseInsensitiveContains("settings") {
+            return window.level == .normal && window.sheetParent == nil
+        }
+        guard !(window is NSPanel) else { return false }
+        guard window.level == .normal else { return false }
+        guard window.styleMask.contains(.titled) else { return false }
+        guard window.sheetParent == nil else { return false }
+        return window.canBecomeMain
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            ensureRegularActivationPolicyIfNeeded()
+        }
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -83,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         if let unhideObserver {
             appCenter.removeObserver(unhideObserver)
         }
+        appCenter.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
     }
 }
 
@@ -114,11 +189,13 @@ struct ServerMonitorApp: App {
             .frame(minWidth: 960, minHeight: 620)
             .onAppear {
                 appDelegate.monitorStore = store
+                appDelegate.ensureRegularActivationPolicyIfNeeded()
                 store.bootstrap()
                 store.handleMainWindowDidShow()
             }
             .onDisappear {
                 store.handleMainWindowDidHide()
+                appDelegate.hideDockIconIfNoRegularWindowsOpen()
             }
         }
         .defaultSize(width: 1240, height: 800)
@@ -132,6 +209,10 @@ struct ServerMonitorApp: App {
 
         Settings {
             SettingsView(store: store)
+                .onAppear {
+                    appDelegate.monitorStore = store
+                    appDelegate.ensureRegularActivationPolicyIfNeeded()
+                }
         }
     }
 }

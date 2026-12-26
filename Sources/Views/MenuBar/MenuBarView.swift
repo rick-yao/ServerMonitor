@@ -243,6 +243,10 @@ struct MenuBarPopoverView: View {
     // MARK: - Window Activation
 
     private func openMainWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+
         if let existing = NSApp.windows.first(where: { window in
             window.identifier?.rawValue.hasPrefix("main") == true
                 && window.canBecomeMain
@@ -258,12 +262,29 @@ struct MenuBarPopoverView: View {
         store.handleMainWindowDidShow()
         NSApp.activate()
         dismiss()
+
+        DispatchQueue.main.async {
+            NSApp.activate()
+            if let mainWindow = NSApp.windows.first(where: { window in
+                window.identifier?.rawValue.hasPrefix("main") == true
+                    && window.canBecomeMain
+            }) {
+                mainWindow.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 
     private func openSettingsWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         openSettings()
         NSApp.activate()
         dismiss()
+
+        DispatchQueue.main.async {
+            NSApp.activate()
+        }
     }
 }
 

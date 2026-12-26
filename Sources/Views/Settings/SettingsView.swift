@@ -54,6 +54,9 @@ struct SettingsView: View {
 
             Section("窗口与后台运行") {
                 Toggle("关闭主窗口时保持菜单栏后台运行", isOn: $store.settings.keepRunningOnWindowClose)
+                Text("开启后关闭主窗口会自动隐藏 Dock 图标，后续可通过顶部菜单栏图标重新进入主窗口。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("演示预览") {
