@@ -349,31 +349,11 @@ final class AppKitMenuBarPopoverController: NSViewController {
     // MARK: - Vertical Zero-Jitter Pinned Server Card
 
     private func makePinnedSpotlightCard(for server: ServerRuntimeState) -> NSView {
-        let card = AppKitHoverCardView(
-            normalFill: NSColor.controlAccentColor.withAlphaComponent(0.06),
-            hoverFill: NSColor.controlAccentColor.withAlphaComponent(0.09),
-            normalBorder: NSColor.controlAccentColor.withAlphaComponent(0.22),
-            hoverBorder: NSColor.controlAccentColor.withAlphaComponent(0.40),
-            cornerRadius: 10,
-            onClick: { [weak self] in
-                self?.onOpenMainWindow(server.id)
-            }
-        )
-        card.translatesAutoresizingMaskIntoConstraints = false
-
         let contentStack = NSStackView()
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 7
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(contentStack)
-
-        NSLayoutConstraint.activate([
-            contentStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-            contentStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            contentStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            contentStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
-        ])
 
         // 1. Server Identity Header
         let headerRow = makeSpotlightHeader(for: server)
@@ -427,6 +407,56 @@ final class AppKitMenuBarPopoverController: NSViewController {
             contentStack.addArrangedSubview(statusLabel)
         }
 
+        let onOpenCard: () -> Void = { [weak self] in
+            self?.onOpenMainWindow(server.id)
+        }
+
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let clickHost = AppKitClickableGlassContentView(onClick: onOpenCard)
+            clickHost.translatesAutoresizingMaskIntoConstraints = false
+            clickHost.addSubview(contentStack)
+            NSLayoutConstraint.activate([
+                contentStack.topAnchor.constraint(equalTo: clickHost.topAnchor, constant: 10),
+                contentStack.leadingAnchor.constraint(equalTo: clickHost.leadingAnchor, constant: 10),
+                contentStack.trailingAnchor.constraint(equalTo: clickHost.trailingAnchor, constant: -10),
+                contentStack.bottomAnchor.constraint(equalTo: clickHost.bottomAnchor, constant: -10)
+            ])
+
+            let glassView = NSGlassEffectView()
+            glassView.style = .regular
+            glassView.cornerRadius = 14
+            glassView.tintColor = NSColor.controlAccentColor.withAlphaComponent(0.07)
+            if #available(macOS 27.0, *) {
+                glassView.effectIsInteractive = true
+            }
+            glassView.contentView = clickHost
+            glassView.translatesAutoresizingMaskIntoConstraints = false
+
+            let container = NSGlassEffectContainerView()
+            container.spacing = 8
+            container.contentView = glassView
+            container.translatesAutoresizingMaskIntoConstraints = false
+            return container
+        }
+        #endif
+
+        let card = AppKitHoverCardView(
+            normalFill: NSColor.controlAccentColor.withAlphaComponent(0.06),
+            hoverFill: NSColor.controlAccentColor.withAlphaComponent(0.09),
+            normalBorder: NSColor.controlAccentColor.withAlphaComponent(0.22),
+            hoverBorder: NSColor.controlAccentColor.withAlphaComponent(0.40),
+            cornerRadius: 12,
+            onClick: onOpenCard
+        )
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(contentStack)
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            contentStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            contentStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+        ])
         return card
     }
 
@@ -945,13 +975,32 @@ private final class FlippedContainerView: NSView {
     override var isFlipped: Bool { true }
 }
 
+private final class AppKitClickableGlassContentView: NSView {
+    private let onClick: () -> Void
+
+    init(onClick: @escaping () -> Void) {
+        self.onClick = onClick
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseUp(with event: NSEvent) {
+        let loc = convert(event.locationInWindow, from: nil)
+        if bounds.contains(loc) {
+            onClick()
+        }
+    }
+}
+
 private final class AppKitSurfaceView: NSView {
     private let fillColor: NSColor
     private let cornerRadius: CGFloat
 
     init(fillColor: NSColor, cornerRadius: CGFloat) {
         self.fillColor = fillColor
-        self.cornerRadius = cornerRadius
+        self.cornerRadius = max(cornerRadius, 9)
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -962,6 +1011,8 @@ private final class AppKitSurfaceView: NSView {
     override func updateLayer() {
         layer?.backgroundColor = fillColor.cgColor
         layer?.cornerRadius = cornerRadius
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
     }
 }
 

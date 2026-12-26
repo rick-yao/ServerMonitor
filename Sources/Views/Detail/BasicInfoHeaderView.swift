@@ -134,24 +134,28 @@ struct BasicInfoHeaderView: View {
                     .help("切换下方所有实时趋势图的时间窗口")
 
                     let isPinned = store.isServerPinned(runtime.id)
-                    Button {
-                        store.togglePinServer(id: runtime.id)
-                    } label: {
-                        Label(isPinned ? "已置顶" : "置顶", systemImage: isPinned ? "pin.fill" : "pin")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(isPinned ? .accentColor : nil)
-                    .controlSize(.small)
-                    .help(isPinned ? "取消菜单栏置顶" : "置顶到菜单栏（仅可置顶 1 台，点击顶部图标优先展示运行信息）")
+                    LiquidGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                store.togglePinServer(id: runtime.id)
+                            } label: {
+                                Label(isPinned ? "已置顶" : "置顶", systemImage: isPinned ? "pin.fill" : "pin")
+                            }
+                            .liquidGlassButton(prominent: isPinned)
+                            .tint(isPinned ? .accentColor : nil)
+                            .controlSize(.small)
+                            .help(isPinned ? "取消菜单栏置顶" : "置顶到菜单栏（仅可置顶 1 台，点击顶部图标优先展示运行信息）")
 
-                    Button {
-                        store.reconnectServer(id: runtime.id)
-                    } label: {
-                        Label("重连", systemImage: "arrow.clockwise")
+                            Button {
+                                store.reconnectServer(id: runtime.id)
+                            } label: {
+                                Label("重连", systemImage: "arrow.clockwise")
+                            }
+                            .liquidGlassButton()
+                            .controlSize(.small)
+                            .help("重新建立到此服务器的 SSH 监控会话")
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("重新建立到此服务器的 SSH 监控会话")
                 }
 
                 // Row 2: Dense hardware / network / uptime strip
@@ -234,13 +238,9 @@ struct BasicInfoHeaderView: View {
                     .monospacedDigit()
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2.5)
-        .background(statusColor.opacity(0.12), in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(statusColor.opacity(0.28), lineWidth: 0.75)
-        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .liquidGlassCapsule(tint: statusColor.opacity(0.16))
     }
 
     private var copiedCheckmark: some View {

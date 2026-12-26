@@ -56,9 +56,11 @@ struct ServerDetailView: View {
                 BasicInfoHeaderView(runtime: runtime, store: store)
 
                 if let snapshot = runtime.latestSnapshot {
-                    dashboardContent(for: snapshot)
-                        .opacity(isConnectionDegraded ? 0.62 : 1.0)
-                        .animation(.easeInOut(duration: 0.2), value: isConnectionDegraded)
+                    LiquidGlassGroup(spacing: 10) {
+                        dashboardContent(for: snapshot)
+                    }
+                    .opacity(isConnectionDegraded ? 0.62 : 1.0)
+                    .animation(.easeInOut(duration: 0.2), value: isConnectionDegraded)
                 } else {
                     emptySnapshotPlaceholder
                 }
@@ -70,7 +72,7 @@ struct ServerDetailView: View {
             }
             .padding(12)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(LiquidGlassCanvasBackground())
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
@@ -287,7 +289,7 @@ struct ServerDetailView: View {
                     } label: {
                         Label("立即重连", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButton(prominent: true)
 
                 case .awaitingHostKey(let challenge):
                     Image(systemName: "key.viewfinder")
@@ -305,7 +307,7 @@ struct ServerDetailView: View {
                     } label: {
                         Label("验证指纹", systemImage: "checkmark.shield")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButton(prominent: true)
 
                 case .failed(let message):
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -323,7 +325,7 @@ struct ServerDetailView: View {
                     } label: {
                         Label("立即重连", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButton(prominent: true)
 
                 case .disconnected:
                     Image(systemName: "bolt.slash")
@@ -339,7 +341,7 @@ struct ServerDetailView: View {
                     } label: {
                         Label("立即连接", systemImage: "play.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButton(prominent: true)
 
                 case .connected:
                     ProgressView()
@@ -384,20 +386,16 @@ private struct ConnectionStatusBanner: View {
                 Text("下方保留最近快照")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .liquidGlassCapsule()
             }
 
             actionButton
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(bannerTint.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(bannerTint.opacity(0.32), lineWidth: 1)
-        )
+        .padding(.vertical, 8)
+        .liquidGlassCard(cornerRadius: 14, tint: bannerTint.opacity(0.18))
     }
 
     @ViewBuilder
@@ -484,7 +482,7 @@ private struct ConnectionStatusBanner: View {
             } label: {
                 Label("验证指纹", systemImage: "checkmark.shield")
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassButton(prominent: true)
             .tint(.orange)
             .controlSize(.small)
 
@@ -494,7 +492,7 @@ private struct ConnectionStatusBanner: View {
             } label: {
                 Label("立即连接", systemImage: "play.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassButton(prominent: true)
             .controlSize(.small)
 
         case .reconnecting, .failed, .connecting:
@@ -503,7 +501,7 @@ private struct ConnectionStatusBanner: View {
             } label: {
                 Label("立即重连", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.bordered)
+            .liquidGlassButton()
             .controlSize(.small)
 
         case .connected:
@@ -544,14 +542,7 @@ struct DetailCardContainer<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                Color(nsColor: .controlBackgroundColor),
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
-            )
+            .liquidGlassCard(cornerRadius: 16)
     }
 }
 

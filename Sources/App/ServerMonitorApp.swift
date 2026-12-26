@@ -766,7 +766,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.identifier = NSUserInterfaceItemIdentifier("main")
         window.title = "ServerMonitor"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.titlebarAppearsTransparent = false
+        window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
         window.minSize = NSSize(width: 960, height: 620)
         window.setContentSize(NSSize(width: 1240, height: 800))

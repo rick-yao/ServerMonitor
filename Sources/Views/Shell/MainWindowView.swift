@@ -298,10 +298,8 @@ struct MainWindowView<DetailContent: View>: View {
             .help("关闭提示")
         }
         .padding(10)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) {
-            Divider()
-        }
+        .liquidGlassCard(cornerRadius: 12, tint: Color.orange.opacity(0.14))
+        .padding(8)
     }
 
     // MARK: - Detail Pane
@@ -352,11 +350,7 @@ struct MainWindowView<DetailContent: View>: View {
                     .foregroundStyle(.orange)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(.orange.opacity(0.14), in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(.orange.opacity(0.28), lineWidth: 0.75)
-                    }
+                    .liquidGlassCapsule(tint: .orange.opacity(0.18), interactive: true)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)

@@ -44,7 +44,7 @@ struct OverviewWallView: View {
     }
 
     private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 290, maximum: 400), spacing: 12, alignment: .top)
+        GridItem(.adaptive(minimum: 290, maximum: 400), spacing: 14, alignment: .top)
     ]
 
     var body: some View {
@@ -54,11 +54,14 @@ struct OverviewWallView: View {
             } else {
                 VStack(spacing: 0) {
                     summaryBar
-                    Divider()
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                        .padding(.bottom, 4)
                     cardGridContent
                 }
             }
         }
+        .background(LiquidGlassCanvasBackground())
         .navigationTitle("全部概览")
         .alert(
             "删除服务器",
@@ -85,13 +88,9 @@ struct OverviewWallView: View {
     private var emptyStateView: some View {
         VStack(spacing: 22) {
             ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.thinMaterial)
+                Color.clear
                     .frame(width: 84, height: 84)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                    }
+                    .liquidGlassCard(cornerRadius: 24, tint: Color.accentColor.opacity(0.12))
                 Image(systemName: "server.rack")
                     .font(.system(size: 36, weight: .medium))
                     .foregroundStyle(.tint)
@@ -107,30 +106,32 @@ struct OverviewWallView: View {
                     .frame(maxWidth: 460)
             }
 
-            HStack(spacing: 12) {
-                Button {
-                    store.isShowingAddServer = true
-                } label: {
-                    Label("添加服务器", systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            LiquidGlassGroup(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button {
+                        store.isShowingAddServer = true
+                    } label: {
+                        Label("添加服务器", systemImage: "plus")
+                    }
+                    .liquidGlassButton(prominent: true)
+                    .controlSize(.large)
 
-                Button {
-                    store.isShowingSSHImport = true
-                } label: {
-                    Label("从 ~/.ssh/config 导入", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                    Button {
+                        store.isShowingSSHImport = true
+                    } label: {
+                        Label("从 ~/.ssh/config 导入", systemImage: "square.and.arrow.down")
+                    }
+                    .liquidGlassButton()
+                    .controlSize(.large)
 
-                Button {
-                    store.setDemoMode(true)
-                } label: {
-                    Label("加载演示数据预览", systemImage: "sparkles")
+                    Button {
+                        store.setDemoMode(true)
+                    } label: {
+                        Label("加载演示数据预览", systemImage: "sparkles")
+                    }
+                    .liquidGlassButton()
+                    .controlSize(.large)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
             }
         }
         .padding(40)
@@ -141,22 +142,24 @@ struct OverviewWallView: View {
 
     private var summaryBar: some View {
         HStack(spacing: 14) {
-            HStack(spacing: 10) {
-                summaryMetricPill(
-                    title: "全部主机",
-                    value: store.servers.count,
-                    dotColor: .accentColor
-                )
-                summaryMetricPill(
-                    title: "在线",
-                    value: store.onlineCount,
-                    dotColor: .green
-                )
-                summaryMetricPill(
-                    title: "离线 / 重连",
-                    value: store.offlineCount + store.reconnectingCount,
-                    dotColor: (store.offlineCount + store.reconnectingCount) > 0 ? .orange : .secondary
-                )
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    summaryMetricPill(
+                        title: "全部主机",
+                        value: store.servers.count,
+                        dotColor: .accentColor
+                    )
+                    summaryMetricPill(
+                        title: "在线",
+                        value: store.onlineCount,
+                        dotColor: .green
+                    )
+                    summaryMetricPill(
+                        title: "离线 / 重连",
+                        value: store.offlineCount + store.reconnectingCount,
+                        dotColor: (store.offlineCount + store.reconnectingCount) > 0 ? .orange : .secondary
+                    )
+                }
             }
 
             Spacer(minLength: 12)
@@ -190,14 +193,14 @@ struct OverviewWallView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .frame(width: 170)
-            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .frame(width: 175)
+            .background(Color.primary.opacity(0.055), in: Capsule())
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
+        .liquidGlassCard(cornerRadius: 16)
     }
 
     private func summaryMetricPill(title: String, value: Int, dotColor: Color) -> some View {
@@ -213,7 +216,7 @@ struct OverviewWallView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(.quaternary.opacity(0.45), in: Capsule())
+        .background(Color.primary.opacity(0.05), in: Capsule())
     }
 
     // MARK: - Grid
@@ -230,13 +233,14 @@ struct OverviewWallView: View {
                     filterStatus = .all
                     quickSearchText = ""
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVGrid(columns: gridColumns, spacing: 12) {
-                    ForEach(filteredServers) { server in
+                LiquidGlassGroup(spacing: 14) {
+                    LazyVGrid(columns: gridColumns, spacing: 14) {
+                        ForEach(filteredServers) { server in
                         ServerOverviewCard(
                             server: server,
                             settings: store.settings,
@@ -290,6 +294,7 @@ struct OverviewWallView: View {
                         }
                     }
                 }
+                }
                 .padding(14)
             }
         }
@@ -326,20 +331,20 @@ private struct ServerOverviewCard: View {
             }
             footerSection
         }
-        .padding(12)
-        .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.regularMaterial)
-        }
+        .padding(13)
+        .liquidGlassCard(
+            cornerRadius: 18,
+            tint: isPinned ? Color.accentColor.opacity(0.08) : nil,
+            interactive: true
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(
-                    isHovering ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
-                    lineWidth: isHovering ? 1.25 : 0.75
+                    isHovering ? Color.accentColor.opacity(0.38) : Color.clear,
+                    lineWidth: 1
                 )
         }
-        .shadow(color: .black.opacity(isHovering ? 0.08 : 0.03), radius: isHovering ? 10 : 4, y: 2)
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.15)) {
                 isHovering = hovering
@@ -538,13 +543,13 @@ private struct ServerOverviewCard: View {
                 Button("验证密钥") {
                     onVerifyHostKey(challenge)
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassButton(prominent: true)
                 .controlSize(.small)
             } else {
                 Button("重试") {
                     onRetry()
                 }
-                .buttonStyle(.bordered)
+                .liquidGlassButton()
                 .controlSize(.small)
             }
         }
