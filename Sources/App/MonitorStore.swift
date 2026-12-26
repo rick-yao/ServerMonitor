@@ -144,11 +144,10 @@ final class MonitorStore {
             settings.pinnedMenuBarServerID = nil
         } else {
             settings.pinnedMenuBarServerID = id
-            // If main window is hidden, ensure the newly pinned server stays connected in lightweight mode.
+            // If main window is hidden, ensure the newly pinned server stays connected.
             if !isMainWindowVisible && !isSystemSleeping && !settings.demoModeEnabled {
                 if let session = activeSessions[id] {
                     Task {
-                        await session.setProcessCollectionEnabled(false)
                         await session.resume()
                     }
                 } else if let server = serverByID[id] ?? servers.first(where: { $0.id == id }), server.config.isEnabled {
@@ -342,11 +341,6 @@ final class MonitorStore {
             let visible = (server.id == activeDetailID)
             if server.isVisibleInDetail != visible {
                 server.isVisibleInDetail = visible
-                if let session = activeSessions[server.id] {
-                    Task {
-                        await session.setProcessCollectionEnabled(visible)
-                    }
-                }
             }
         }
     }
@@ -376,7 +370,7 @@ final class MonitorStore {
         let session = services.sessionFactory.makeSession(
             for: server.config,
             initialInterval: settings.refreshInterval,
-            includeProcesses: server.isVisibleInDetail
+            includeProcesses: true
         )
         activeSessions[id] = session
 
@@ -544,7 +538,6 @@ final class MonitorStore {
                   let pinnedID = pinnedMenuBarServer?.id,
                   let pinnedSession = activeSessions[pinnedID] {
             Task {
-                await pinnedSession.setProcessCollectionEnabled(false)
                 await pinnedSession.resume()
             }
         }
@@ -564,15 +557,9 @@ final class MonitorStore {
         }
 
         let pinnedID = keepPinnedAlive ? pinnedMenuBarServer?.id : nil
-        for (serverID, session) in activeSessions {
-            if serverID == pinnedID {
-                Task {
-                    await session.setProcessCollectionEnabled(false)
-                }
-            } else {
-                Task {
-                    await session.pause()
-                }
+        for (serverID, session) in activeSessions where serverID != pinnedID {
+            Task {
+                await session.pause()
             }
         }
     }

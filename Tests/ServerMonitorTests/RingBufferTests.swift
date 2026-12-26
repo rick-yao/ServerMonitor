@@ -270,4 +270,96 @@ struct MonitorStoreTests {
         store.deleteServer(id: s1.id)
         #expect(store.explicitlyPinnedServer == nil)
     }
+
+    @Test("Switching sidebar selection keeps SSH sessions alive without toggling process collection")
+    @MainActor
+    func sidebarSwitchDoesNotReloadSessions() async {
+        final class SpySession: SSHMonitoringSession, @unchecked Sendable {
+            let serverId: UUID
+            let initialIncludeProcesses: Bool
+            let events: AsyncStream<SSHSessionEvent>
+            private let continuation: AsyncStream<SSHSessionEvent>.Continuation
+            private let lock = NSLock()
+            private var processToggleCount = 0
+
+            var toggledProcessCount: Int {
+                lock.withLock { processToggleCount }
+            }
+
+            init(serverId: UUID, includeProcesses: Bool) {
+                self.serverId = serverId
+                self.initialIncludeProcesses = includeProcesses
+                var captured: AsyncStream<SSHSessionEvent>.Continuation!
+                self.events = AsyncStream { captured = $0 }
+                self.continuation = captured
+            }
+
+            func start() async {}
+            func stop() async { continuation.finish() }
+            func terminateImmediately() { continuation.finish() }
+            func updateInterval(_ interval: RefreshInterval) async {}
+            func setProcessCollectionEnabled(_ enabled: Bool) async {
+                lock.withLock { processToggleCount += 1 }
+            }
+            func pause() async {}
+            func resume() async {}
+        }
+
+        final class SpyFactory: SSHSessionFactory, @unchecked Sendable {
+            private let lock = NSLock()
+            private var created: [SpySession] = []
+
+            var sessions: [SpySession] { lock.withLock { created } }
+
+            func makeSession(
+                for config: ServerConfig,
+                initialInterval: RefreshInterval,
+                includeProcesses: Bool
+            ) -> any SSHMonitoringSession {
+                let session = SpySession(serverId: config.id, includeProcesses: includeProcesses)
+                lock.withLock { created.append(session) }
+                return session
+            }
+        }
+
+        let suiteName = "test.servermonitor.sidebar.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let factory = SpyFactory()
+        let s1 = ServerConfig(name: "Node 1", host: "10.0.0.1")
+        let s2 = ServerConfig(name: "Node 2", host: "10.0.0.2")
+        let services = MonitorServices(
+            configStore: StubServerConfigStore(initialServers: [s1, s2]),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: factory
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        let store = MonitorStore(services: services, settings: settings)
+        store.bootstrap()
+        defer { store.terminateAllSessionsImmediately() }
+
+        #expect(factory.sessions.count == 2)
+        #expect(factory.sessions.allSatisfy { $0.initialIncludeProcesses == true })
+
+        store.selectSidebarItem(.server(s1.id))
+        #expect(store.servers[0].isVisibleInDetail == true)
+        #expect(store.servers[1].isVisibleInDetail == false)
+
+        store.selectSidebarItem(.server(s2.id))
+        #expect(store.servers[0].isVisibleInDetail == false)
+        #expect(store.servers[1].isVisibleInDetail == true)
+
+        store.selectSidebarItem(.overview)
+        #expect(store.servers[0].isVisibleInDetail == false)
+        #expect(store.servers[1].isVisibleInDetail == false)
+
+        await Task.yield()
+
+        // No sessions recreated and no process collection toggles triggered on sidebar navigation
+        #expect(factory.sessions.count == 2)
+        #expect(factory.sessions.allSatisfy { $0.toggledProcessCount == 0 })
+    }
 }

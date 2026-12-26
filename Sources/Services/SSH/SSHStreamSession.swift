@@ -989,9 +989,14 @@ private actor SessionController {
 
     private func runSupervisionLoop(startingGeneration: UInt64) async {
         var activeGen = startingGeneration
+        var isSilentReload = false
 
         while !Task.isCancelled && !isStopped && !isPaused && !processBox.isTerminated {
-            let outcome = await runSingleAttempt(expectedGeneration: activeGen)
+            let outcome = await runSingleAttempt(
+                expectedGeneration: activeGen,
+                suppressConnectingState: isSilentReload
+            )
+            isSilentReload = false
 
             if isStopped || isPaused || Task.isCancelled || processBox.isTerminated {
                 break
@@ -1003,6 +1008,7 @@ private actor SessionController {
 
             case .reloadRequested:
                 reloadPending = false
+                isSilentReload = true
                 activeGen = generation
                 continue
 
@@ -1038,12 +1044,15 @@ private actor SessionController {
 
     // MARK: - Single Connection Attempt
 
-    private func runSingleAttempt(expectedGeneration: UInt64) async -> RunOutcome {
+    private func runSingleAttempt(
+        expectedGeneration: UInt64,
+        suppressConnectingState: Bool
+    ) async -> RunOutcome {
         guard !isStopped && !isPaused && !processBox.isTerminated else {
             return .stoppedOrPaused
         }
 
-        if backoff.attempt == 0 && !reloadPending {
+        if backoff.attempt == 0 && !suppressConnectingState && !reloadPending {
             continuation.yield(.stateChanged(.connecting))
         }
 
