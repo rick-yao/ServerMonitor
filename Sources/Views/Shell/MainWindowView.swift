@@ -67,6 +67,8 @@ struct MainWindowView<DetailContent: View>: View {
     @State private var searchText: String = ""
     @State private var collapsedGroups: Set<String> = []
     @State private var serverPendingDelete: ServerConfig?
+    @State private var isReadyToPersistSidebarWidth: Bool = false
+    private let initialSidebarWidth: CGFloat
 
     init(
         store: MonitorStore,
@@ -76,6 +78,7 @@ struct MainWindowView<DetailContent: View>: View {
         self.store = store
         self.onOpenSettings = onOpenSettings
         self.detailContent = detailContent
+        self.initialSidebarWidth = CGFloat(store.settings.sidebarWidth)
     }
 
     private var sidebarSelectionBinding: Binding<SidebarSelection?> {
@@ -119,7 +122,27 @@ struct MainWindowView<DetailContent: View>: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 220, ideal: 255, max: 320)
+                .navigationSplitViewColumnWidth(
+                    min: CGFloat(AppSettings.minSidebarWidth),
+                    ideal: initialSidebarWidth,
+                    max: CGFloat(AppSettings.maxSidebarWidth)
+                )
+                .onGeometryChange(for: Int.self) { proxy in
+                    Int(proxy.size.width.rounded())
+                } action: { newWidth in
+                    guard isReadyToPersistSidebarWidth else { return }
+                    let w = Double(newWidth)
+                    guard w >= AppSettings.minSidebarWidth,
+                          w <= AppSettings.maxSidebarWidth,
+                          abs(store.settings.sidebarWidth - w) >= 1 else {
+                        return
+                    }
+                    store.settings.sidebarWidth = w
+                }
+                .task {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    isReadyToPersistSidebarWidth = true
+                }
         } detail: {
             detailPane
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -180,7 +203,6 @@ struct MainWindowView<DetailContent: View>: View {
                 Section {
                     LocalHostSidebarRow(
                         server: local,
-                        settings: store.settings,
                         isPinned: store.isServerPinned(local.id)
                     )
                     .tag(SidebarSelection.server(local.id))
@@ -235,7 +257,6 @@ struct MainWindowView<DetailContent: View>: View {
                         ForEach(section.servers) { server in
                             SidebarServerRow(
                                 server: server,
-                                settings: store.settings,
                                 isPinned: store.isServerPinned(server.id)
                             )
                                 .tag(SidebarSelection.server(server.id))
@@ -419,13 +440,12 @@ struct MainWindowView<DetailContent: View>: View {
 
 private struct LocalHostSidebarRow: View {
     let server: ServerRuntimeState
-    let settings: AppSettings
     let isPinned: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: 9) {
+        HStack(alignment: .center, spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [Color.indigo, Color.teal],
@@ -433,45 +453,39 @@ private struct LocalHostSidebarRow: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
             }
 
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 5) {
-                    Text(server.config.name)
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+            Text(server.config.name)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                    Text("本机")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.indigo)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(Color.indigo.opacity(0.13), in: Capsule())
-
-                    if isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.indigo)
-                    }
-                }
-
-                Text(compactSummary)
-                    .font(AppTypography.codeMeta.weight(.regular))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.indigo)
             }
+
+            Spacer(minLength: 4)
+
+            Text("直采")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.teal)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Color.teal.opacity(0.13), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 7)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [Color.indigo.opacity(0.085), Color.teal.opacity(0.055)],
@@ -481,24 +495,10 @@ private struct LocalHostSidebarRow: View {
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Color.indigo.opacity(0.22), lineWidth: 0.75)
                 .allowsHitTesting(false)
         )
-    }
-
-    private var compactSummary: String {
-        guard let snapshot = server.latestSnapshot else {
-            return "本地直采中…"
-        }
-        let cpu = MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 0)
-        let mem = MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0)
-        if let gpu = snapshot.gpus.maxUtilizationPercent {
-            let gpuStr = MetricFormatters.formatPercent(gpu, decimals: 0)
-            return "CPU \(cpu) · 内存 \(mem) · GPU \(gpuStr)"
-        }
-        let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
-        return "CPU \(cpu) · 内存 \(mem) · ↓\(MetricFormatters.formatSpeed(rx, unit: settings.speedUnit))"
     }
 }
 
@@ -506,49 +506,37 @@ private struct LocalHostSidebarRow: View {
 
 private struct SidebarServerRow: View {
     let server: ServerRuntimeState
-    let settings: AppSettings
     let isPinned: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             ConnectionStatusDot(state: server.connectionState, size: 8)
 
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 4) {
-                    Text(server.config.name)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
+            Text(server.config.name)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                Text(compactSummary)
-                    .font(AppTypography.codeMeta.weight(.regular))
-                    .foregroundStyle(summaryColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
             }
+
+            Spacer(minLength: 4)
+
+            Text(server.connectionState.shortBadgeLabel)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(statusTextColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var compactSummary: String {
-        if server.connectionState.isConnected, let snapshot = server.latestSnapshot {
-            let cpu = MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 0)
-            let mem = MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0)
-            let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
-            let rxText = MetricFormatters.formatSpeed(rx, unit: settings.speedUnit)
-            return "CPU \(cpu) · 内存 \(mem) · ↓\(rxText)"
-        }
-        return server.connectionState.statusLabel
-    }
-
-    private var summaryColor: Color {
+    private var statusTextColor: Color {
         switch server.connectionState {
         case .connected:
             return .secondary
@@ -559,7 +547,7 @@ private struct SidebarServerRow: View {
         case .failed:
             return .red
         case .disconnected:
-            return .secondary
+            return .secondary.opacity(0.75)
         }
     }
 }

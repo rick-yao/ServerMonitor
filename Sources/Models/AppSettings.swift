@@ -109,6 +109,7 @@ final class AppSettings {
         static let showVirtualNetworkInterfaces = "sm.showVirtualNetworkInterfaces"
         static let showAllDiskMounts = "sm.showAllDiskMounts"
         static let monitorLocalHost = "sm.monitorLocalHost"
+        static let sidebarWidth = "sm.sidebarWidth"
         static let demoModeEnabled = "sm.demoModeEnabled"
     }
 
@@ -195,6 +196,27 @@ final class AppSettings {
         }
     }
 
+    static let defaultSidebarWidth: Double = 220
+    static let minSidebarWidth: Double = 180
+    static let maxSidebarWidth: Double = 420
+
+    static func clampSidebarWidth(_ width: Double) -> Double {
+        guard width.isFinite else { return defaultSidebarWidth }
+        return min(maxSidebarWidth, max(minSidebarWidth, width.rounded()))
+    }
+
+    /// Persisted main window sidebar width (written directly to UserDefaults without triggering IPC).
+    var sidebarWidth: Double {
+        didSet {
+            let clamped = Self.clampSidebarWidth(sidebarWidth)
+            if sidebarWidth != clamped {
+                sidebarWidth = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.sidebarWidth)
+        }
+    }
+
     var demoModeEnabled: Bool {
         didSet {
             defaults.set(demoModeEnabled, forKey: Keys.demoModeEnabled)
@@ -249,6 +271,11 @@ final class AppSettings {
         self.showVirtualNetworkInterfaces = defaults.bool(forKey: Keys.showVirtualNetworkInterfaces)
         self.showAllDiskMounts = defaults.bool(forKey: Keys.showAllDiskMounts)
         self.monitorLocalHost = defaults.bool(forKey: Keys.monitorLocalHost)
+        if defaults.object(forKey: Keys.sidebarWidth) != nil {
+            self.sidebarWidth = Self.clampSidebarWidth(defaults.double(forKey: Keys.sidebarWidth))
+        } else {
+            self.sidebarWidth = Self.defaultSidebarWidth
+        }
 
         let cliDemo = launchArguments.contains("--demo")
         self.demoModeEnabled = cliDemo || defaults.bool(forKey: Keys.demoModeEnabled)
@@ -292,6 +319,11 @@ final class AppSettings {
 
         let newMonitorLocal = defaults.bool(forKey: Keys.monitorLocalHost)
         if monitorLocalHost != newMonitorLocal { monitorLocalHost = newMonitorLocal }
+
+        if defaults.object(forKey: Keys.sidebarWidth) != nil {
+            let newSidebarWidth = Self.clampSidebarWidth(defaults.double(forKey: Keys.sidebarWidth))
+            if sidebarWidth != newSidebarWidth { sidebarWidth = newSidebarWidth }
+        }
 
         let newDemo = defaults.bool(forKey: Keys.demoModeEnabled)
         if demoModeEnabled != newDemo { demoModeEnabled = newDemo }

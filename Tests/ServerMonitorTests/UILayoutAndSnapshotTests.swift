@@ -220,12 +220,12 @@ struct UILayoutAndSnapshotTests {
 
     // MARK: - 4. SettingsView Default Size & All 3 Tabs
 
-    @Test("SettingsView fits cleanly inside default 580x620 window across all 3 tabs without overflow")
+    @Test("SettingsView fits cleanly inside default 580x690 window across all 3 tabs without overflow")
     func settingsViewDefaultSizeAndAllTabs() throws {
         let (store, suiteName) = makeDemoStore()
         defer { cleanupStore(store, suiteName: suiteName) }
 
-        let targetSize = CGSize(width: 580, height: 620)
+        let targetSize = CGSize(width: 580, height: 690)
         let tabs: [(SettingsView.Tab, String)] = [
             (.general, "settings_tab0_general"),
             (.displayAndNetwork, "settings_tab1_display"),

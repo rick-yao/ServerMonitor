@@ -809,6 +809,31 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             startLiveSnapshotBroadcast()
         }
         bringWindowToFront(window)
+
+        // Reinforce persisted sidebar divider width on the backing NSSplitView once SwiftUI mounts it.
+        let savedSidebarWidth = CGFloat(store.settings.sidebarWidth)
+        DispatchQueue.main.async { [weak window] in
+            guard let contentView = window?.contentView,
+                  let splitView = Self.findFirstSplitView(in: contentView) else {
+                return
+            }
+            splitView.autosaveName = "ServerMonitorMainSplitView"
+            if splitView.subviews.count >= 2 {
+                splitView.setPosition(savedSidebarWidth, ofDividerAt: 0)
+            }
+        }
+    }
+
+    private static func findFirstSplitView(in view: NSView) -> NSSplitView? {
+        if let split = view as? NSSplitView {
+            return split
+        }
+        for child in view.subviews {
+            if let found = findFirstSplitView(in: child) {
+                return found
+            }
+        }
+        return nil
     }
 
     @objc
@@ -828,8 +853,8 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.styleMask = [.titled, .closable, .resizable]
         window.titlebarAppearsTransparent = true
         window.collectionBehavior.insert(.moveToActiveSpace)
-        window.minSize = NSSize(width: 560, height: 580)
-        window.setContentSize(NSSize(width: 580, height: 620))
+        window.minSize = NSSize(width: 560, height: 640)
+        window.setContentSize(NSSize(width: 580, height: 690))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

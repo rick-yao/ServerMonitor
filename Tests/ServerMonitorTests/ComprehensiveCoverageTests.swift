@@ -71,6 +71,21 @@ struct AppSettingsAndConfigTests {
         s1.demoModeEnabled = false
         let sDemo = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor", "--demo"])
         #expect(sDemo.demoModeEnabled == true)
+
+        // sidebarWidth persists cleanly, clamps to [min, max], and does NOT fire IPC onSettingsDidChange
+        var sidebarCallbacks = 0
+        s1.onSettingsDidChange = { sidebarCallbacks += 1 }
+        #expect(s1.sidebarWidth == AppSettings.defaultSidebarWidth)
+        s1.sidebarWidth = 318.4
+        #expect(s1.sidebarWidth == 318)
+        #expect(sidebarCallbacks == 0)
+        s1.sidebarWidth = 999
+        #expect(s1.sidebarWidth == AppSettings.maxSidebarWidth)
+        s1.sidebarWidth = 50
+        #expect(s1.sidebarWidth == AppSettings.minSidebarWidth)
+        s1.sidebarWidth = 340
+        let s3 = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        #expect(s3.sidebarWidth == 340)
     }
 
     @Test("ServerConfig computed properties and SSHConfigHostEntry conversion")
