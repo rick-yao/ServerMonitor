@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 /// Compact CPU utilization headline, breakdown pills, load average, multi-series chart, and adaptive per-core grid.
@@ -9,12 +8,6 @@ struct CpuModuleView: View {
     let timeRange: ChartTimeRange
     let referenceDate: Date
     var isCompactColumn: Bool = true
-
-    @State private var selectedDate: Date?
-
-    private var hoveredPoint: TimeSeriesPoint? {
-        DetailDashboardHelpers.nearestPoint(in: history, to: selectedDate)
-    }
 
     private var totalUsageColor: Color {
         if cpu.totalPercent >= 88 { return .red }
@@ -94,103 +87,22 @@ struct CpuModuleView: View {
                 DetailChartEmptyPlaceholder()
                     .frame(height: chartHeight)
             } else {
-                Chart {
-                    ForEach(history) { point in
-                        AreaMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("总计", point.cpuTotal),
-                            series: .value("系列", "总计面积")
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.blue.opacity(0.22), Color.blue.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("总计", point.cpuTotal),
-                            series: .value("系列", "总计")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(Color.blue)
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("用户", point.cpuUser),
-                            series: .value("系列", "用户")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.1))
-                        .foregroundStyle(Color.cyan.opacity(0.85))
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("系统", point.cpuSystem),
-                            series: .value("系列", "系统")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.1))
-                        .foregroundStyle(Color.orange.opacity(0.85))
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("I/O", point.cpuIowait),
-                            series: .value("系列", "I/O")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.1))
-                        .foregroundStyle(Color.purple.opacity(0.85))
-                    }
-
-                    if let point = hoveredPoint {
-                        RuleMark(x: .value("选中时间", point.timestamp))
-                            .foregroundStyle(.secondary.opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .annotation(
-                                position: .top,
-                                spacing: 3,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-                            ) {
-                                cpuHoverCard(for: point)
-                            }
-                    }
+                LightweightTimeSeriesChart(
+                    history: history,
+                    xDomain: xDomain,
+                    fixedYMax: 100,
+                    timeRange: timeRange,
+                    yLabelWidth: 28,
+                    yLabel: { "\(Int($0))%" },
+                    series: [
+                        LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.22, value: \.cpuTotal),
+                        LightweightChartSeries(color: .cyan.opacity(0.85), lineWidth: 1.1, value: \.cpuUser),
+                        LightweightChartSeries(color: .orange.opacity(0.85), lineWidth: 1.1, value: \.cpuSystem),
+                        LightweightChartSeries(color: .purple.opacity(0.85), lineWidth: 1.1, value: \.cpuIowait)
+                    ]
+                ) { point in
+                    cpuHoverCard(for: point)
                 }
-                .chartXScale(domain: xDomain)
-                .chartYScale(domain: 0...100)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: [0, 50, 100]) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.22))
-                        AxisValueLabel {
-                            if let pct = value.as(Double.self) {
-                                Text("\(Int(pct))%")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.12))
-                        AxisValueLabel {
-                            if let date = value.as(Date.self) {
-                                Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
                 .frame(height: chartHeight)
             }

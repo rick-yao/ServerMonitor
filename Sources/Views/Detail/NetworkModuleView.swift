@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 /// Compact Network throughput headline, NIC selector, RX/TX trend chart, traffic summaries, and scrollable NIC list.
@@ -14,7 +13,6 @@ struct NetworkModuleView: View {
 
     @State private var showVirtualInterfaces: Bool
     @State private var selectedInterfaceName: String? = nil
-    @State private var selectedDate: Date?
 
     init(
         serverID: UUID,
@@ -39,10 +37,6 @@ struct NetworkModuleView: View {
 
     private var visibleInterfaces: [NetworkInterfaceMetrics] {
         network.filteredInterfaces(includeVirtual: showVirtualInterfaces)
-    }
-
-    private var hoveredPoint: TimeSeriesPoint? {
-        DetailDashboardHelpers.nearestPoint(in: history, to: selectedDate)
     }
 
     private var xDomain: ClosedRange<Date> {
@@ -123,7 +117,6 @@ struct NetworkModuleView: View {
         }
         .onChange(of: serverID) { _, _ in
             selectedInterfaceName = nil
-            selectedDate = nil
         }
         .onChange(of: defaultShowVirtual) { _, newValue in
             showVirtualInterfaces = newValue
@@ -159,104 +152,40 @@ struct NetworkModuleView: View {
                 DetailChartEmptyPlaceholder()
                     .frame(height: 108)
             } else {
-                Chart {
-                    ForEach(history) { point in
-                        AreaMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("下载", point.netRxBytesPerSec),
-                            series: .value("系列", "下载面积")
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.blue.opacity(0.20), Color.blue.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("下载", point.netRxBytesPerSec),
-                            series: .value("系列", "下载")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(Color.blue)
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("上传", point.netTxBytesPerSec),
-                            series: .value("系列", "上传")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(Color.green)
+                LightweightTimeSeriesChart(
+                    history: history,
+                    xDomain: xDomain,
+                    fixedYMax: nil,
+                    timeRange: timeRange,
+                    yLabelWidth: 46,
+                    yLabel: { formatSpeed($0, unit: speedUnit) },
+                    series: [
+                        LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.20, value: \.netRxBytesPerSec),
+                        LightweightChartSeries(color: .green, lineWidth: 1.75, value: \.netTxBytesPerSec)
+                    ]
+                ) { point in
+                    HStack(spacing: 6) {
+                        Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Text("↓ \(formatSpeed(point.netRxBytesPerSec, unit: speedUnit))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.blue)
+                            .monospacedDigit()
+                        Text("↑ \(formatSpeed(point.netTxBytesPerSec, unit: speedUnit))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .monospacedDigit()
                     }
-
-                    if let point = hoveredPoint {
-                        RuleMark(x: .value("选中时间", point.timestamp))
-                            .foregroundStyle(.secondary.opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .annotation(
-                                position: .top,
-                                spacing: 3,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-                            ) {
-                                HStack(spacing: 6) {
-                                    Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                    Text("↓ \(formatSpeed(point.netRxBytesPerSec, unit: speedUnit))")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.blue)
-                                        .monospacedDigit()
-                                    Text("↑ \(formatSpeed(point.netTxBytesPerSec, unit: speedUnit))")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.green)
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                                )
-                            }
-                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
+                    )
                 }
-                .chartXScale(domain: xDomain)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.22))
-                        AxisValueLabel {
-                            if let bytesPerSec = value.as(Double.self) {
-                                Text(formatSpeed(bytesPerSec, unit: speedUnit))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.12))
-                        AxisValueLabel {
-                            if let date = value.as(Date.self) {
-                                Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
                 .frame(height: 108)
             }

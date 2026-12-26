@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 /// Compact Memory & Swap utilization card with stacked breakdown bar, inline Swap bar, and live trend chart.
@@ -7,12 +6,6 @@ struct MemoryModuleView: View {
     let history: [TimeSeriesPoint]
     let timeRange: ChartTimeRange
     let referenceDate: Date
-
-    @State private var selectedDate: Date?
-
-    private var hoveredPoint: TimeSeriesPoint? {
-        DetailDashboardHelpers.nearestPoint(in: history, to: selectedDate)
-    }
 
     private var usedAccentColor: Color {
         if memory.usedPercent >= 90 { return .red }
@@ -179,105 +172,40 @@ struct MemoryModuleView: View {
                 DetailChartEmptyPlaceholder()
                     .frame(height: 108)
             } else {
-                Chart {
-                    ForEach(history) { point in
-                        AreaMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("内存已用", point.memUsedPercent),
-                            series: .value("系列", "内存面积")
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.blue.opacity(0.20), Color.blue.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("内存已用", point.memUsedPercent),
-                            series: .value("系列", "内存")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(Color.blue)
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("Swap 已用", point.swapUsedPercent),
-                            series: .value("系列", "Swap")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
-                        .foregroundStyle(Color.orange)
+                LightweightTimeSeriesChart(
+                    history: history,
+                    xDomain: xDomain,
+                    fixedYMax: 100,
+                    timeRange: timeRange,
+                    yLabelWidth: 28,
+                    yLabel: { "\(Int($0))%" },
+                    series: [
+                        LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.20, value: \.memUsedPercent),
+                        LightweightChartSeries(color: .orange, lineWidth: 1.3, dash: [4, 3], value: \.swapUsedPercent)
+                    ]
+                ) { point in
+                    HStack(spacing: 6) {
+                        Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Text("内存 \(formatPercent(point.memUsedPercent))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.blue)
+                            .monospacedDigit()
+                        Text("Swap \(formatPercent(point.swapUsedPercent))")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .monospacedDigit()
                     }
-
-                    if let point = hoveredPoint {
-                        RuleMark(x: .value("选中时间", point.timestamp))
-                            .foregroundStyle(.secondary.opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .annotation(
-                                position: .top,
-                                spacing: 3,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-                            ) {
-                                HStack(spacing: 6) {
-                                    Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                    Text("内存 \(formatPercent(point.memUsedPercent))")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.blue)
-                                        .monospacedDigit()
-                                    Text("Swap \(formatPercent(point.swapUsedPercent))")
-                                        .font(.caption2)
-                                        .foregroundStyle(.orange)
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                                )
-                            }
-                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
+                    )
                 }
-                .chartXScale(domain: xDomain)
-                .chartYScale(domain: 0...100)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: [0, 50, 100]) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.22))
-                        AxisValueLabel {
-                            if let pct = value.as(Double.self) {
-                                Text("\(Int(pct))%")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.12))
-                        AxisValueLabel {
-                            if let date = value.as(Date.self) {
-                                Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
                 .frame(height: 108)
             }

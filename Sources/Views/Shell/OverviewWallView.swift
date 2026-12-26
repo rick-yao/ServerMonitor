@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 struct OverviewWallView: View {
@@ -501,34 +500,12 @@ private struct ServerOverviewCard: View {
     private var cpuSparkline: some View {
         if sparklinePoints.count >= 2 {
             let lineColor = usageTint(for: server.latestSnapshot?.cpu.totalPercent ?? 0)
-            Chart(sparklinePoints) { point in
-                AreaMark(
-                    x: .value("时间", point.timestamp),
-                    y: .value("CPU", point.cpuTotal)
-                )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [lineColor.opacity(0.28), lineColor.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-
-                LineMark(
-                    x: .value("时间", point.timestamp),
-                    y: .value("CPU", point.cpuTotal)
-                )
-                .interpolationMethod(.catmullRom)
-                .lineStyle(StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(lineColor)
-            }
-            .chartYScale(domain: 0...100)
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            .chartLegend(.hidden)
+            LightweightSparklineView(
+                values: sparklinePoints.map(\.cpuTotal),
+                maxValue: 100,
+                color: lineColor
+            )
             .transaction { $0.animation = nil }
-            .allowsHitTesting(false)
         } else {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(Color.primary.opacity(0.04))

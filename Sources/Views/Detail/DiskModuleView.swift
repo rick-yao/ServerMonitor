@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 /// Compact Disk capacity mount points list paired with real-time Disk I/O read/write trend chart.
@@ -12,7 +11,6 @@ struct DiskModuleView: View {
     let isWideLayout: Bool
 
     @State private var showAllMounts: Bool
-    @State private var selectedDate: Date?
 
     init(
         mounts: [DiskMountMetrics],
@@ -38,10 +36,6 @@ struct DiskModuleView: View {
             return mounts
         }
         return mounts.filter { !$0.isSystemPseudo }
-    }
-
-    private var hoveredPoint: TimeSeriesPoint? {
-        DetailDashboardHelpers.nearestPoint(in: history, to: selectedDate)
     }
 
     private var xDomain: ClosedRange<Date> {
@@ -177,104 +171,40 @@ struct DiskModuleView: View {
                 DetailChartEmptyPlaceholder()
                     .frame(height: 98)
             } else {
-                Chart {
-                    ForEach(history) { point in
-                        AreaMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("读取", point.diskReadBytesPerSec),
-                            series: .value("系列", "读取面积")
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.blue.opacity(0.20), Color.blue.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("读取", point.diskReadBytesPerSec),
-                            series: .value("系列", "读取")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(Color.blue)
-
-                        LineMark(
-                            x: .value("时间", point.timestamp),
-                            y: .value("写入", point.diskWriteBytesPerSec),
-                            series: .value("系列", "写入")
-                        )
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.75))
-                        .foregroundStyle(Color.orange)
+                LightweightTimeSeriesChart(
+                    history: history,
+                    xDomain: xDomain,
+                    fixedYMax: nil,
+                    timeRange: timeRange,
+                    yLabelWidth: 46,
+                    yLabel: { formatSpeed($0, unit: .bytesPerSec) },
+                    series: [
+                        LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.20, value: \.diskReadBytesPerSec),
+                        LightweightChartSeries(color: .orange, lineWidth: 1.75, value: \.diskWriteBytesPerSec)
+                    ]
+                ) { point in
+                    HStack(spacing: 6) {
+                        Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Text("读 \(formatSpeed(point.diskReadBytesPerSec, unit: .bytesPerSec))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.blue)
+                            .monospacedDigit()
+                        Text("写 \(formatSpeed(point.diskWriteBytesPerSec, unit: .bytesPerSec))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .monospacedDigit()
                     }
-
-                    if let point = hoveredPoint {
-                        RuleMark(x: .value("选中时间", point.timestamp))
-                            .foregroundStyle(.secondary.opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .annotation(
-                                position: .top,
-                                spacing: 3,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-                            ) {
-                                HStack(spacing: 6) {
-                                    Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                    Text("读 \(formatSpeed(point.diskReadBytesPerSec, unit: .bytesPerSec))")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.blue)
-                                        .monospacedDigit()
-                                    Text("写 \(formatSpeed(point.diskWriteBytesPerSec, unit: .bytesPerSec))")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.orange)
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                                )
-                            }
-                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
+                    )
                 }
-                .chartXScale(domain: xDomain)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.22))
-                        AxisValueLabel {
-                            if let bytesPerSec = value.as(Double.self) {
-                                Text(formatSpeed(bytesPerSec, unit: .bytesPerSec))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                            .foregroundStyle(Color.secondary.opacity(0.12))
-                        AxisValueLabel {
-                            if let date = value.as(Date.self) {
-                                Text(DetailDashboardHelpers.formatChartTime(date, range: timeRange))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-                .chartXSelection(value: $selectedDate)
                 .transaction { $0.animation = nil }
                 .frame(height: 98)
             }
