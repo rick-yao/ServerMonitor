@@ -492,10 +492,12 @@ final class AppKitMenuBarPopoverController: NSViewController {
         if let snapshot = server.latestSnapshot {
             metaParts.append("运行 \(formatUptime(snapshot.uptimeSeconds))")
         }
-        let metaLabel = NSTextField(labelWithString: metaParts.joined(separator: " · "))
+        let metaLabel = NSTextField(wrappingLabelWithString: metaParts.joined(separator: " · "))
         metaLabel.font = AppKitTypography.popoverHostMeta
         metaLabel.textColor = .secondaryLabelColor
-        metaLabel.lineBreakMode = .byTruncatingTail
+        metaLabel.maximumNumberOfLines = 2
+        metaLabel.lineBreakMode = .byWordWrapping
+        metaLabel.preferredMaxLayoutWidth = popoverWidth - 28
 
         let wrapper = NSStackView(views: [topRow, metaLabel])
         wrapper.orientation = .vertical
@@ -503,6 +505,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         wrapper.spacing = 3
         wrapper.translatesAutoresizingMaskIntoConstraints = false
         topRow.widthAnchor.constraint(equalTo: wrapper.widthAnchor).isActive = true
+        metaLabel.widthAnchor.constraint(equalTo: wrapper.widthAnchor).isActive = true
         return wrapper
     }
 

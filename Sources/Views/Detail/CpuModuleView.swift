@@ -195,9 +195,15 @@ struct CpuModuleView: View {
         let columns = [
             GridItem(.adaptive(minimum: 46, maximum: 60), spacing: 4)
         ]
+        // Align ScrollView height to exact integer rows (34pt tile + 4pt spacing):
+        // 2 rows = 72pt, 3 rows = 110pt -> never slices a row of core badges in half.
+        let tileHeight: CGFloat = 34
+        let rowSpacing: CGFloat = 4
+        let visibleRows = cpu.perCoreUsage.count <= 14 ? 2 : 3
+        let gridHeight = CGFloat(visibleRows) * tileHeight + CGFloat(visibleRows - 1) * rowSpacing
 
         return ScrollView {
-            LazyVGrid(columns: columns, spacing: 4) {
+            LazyVGrid(columns: columns, spacing: rowSpacing) {
                 ForEach(cpu.perCoreUsage) { core in
                     let color = coreUsageColor(core.usagePercent)
                     let fillOpacity = heatmapOpacity(for: core.usagePercent)
@@ -212,7 +218,7 @@ struct CpuModuleView: View {
                             .monospacedDigit()
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3.5)
+                    .frame(height: tileHeight)
                     .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -222,7 +228,7 @@ struct CpuModuleView: View {
                 }
             }
         }
-        .frame(height: 92)
+        .frame(height: gridHeight)
     }
 
     private func coreUsageColor(_ percent: Double) -> Color {

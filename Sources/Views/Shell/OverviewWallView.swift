@@ -637,8 +637,8 @@ private struct ServerOverviewCard: View {
                 .font(AppTypography.codeMeta)
                 .lineLimit(1)
 
-                // Row 2: GPU / Containers / Threads badges (never collides with network speeds)
-                HStack(spacing: 8) {
+                // Row 2: GPU / Containers / Threads badges (auto-wraps on narrow 3-col cards so values never truncate)
+                MetadataFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
                     if snapshot.gpus.hasGPU, let gpuPct = snapshot.gpus.maxUtilizationPercent {
                         footerMetaPill(
                             icon: "display",
@@ -662,9 +662,8 @@ private struct ServerOverviewCard: View {
                         iconColor: .secondary,
                         text: "线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))"
                     )
-
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 HStack {
                     Text("↓ --  ↑ --")

@@ -136,7 +136,11 @@ extension View {
                 }
                 return glass
             }()
-            self.glassEffect(baseGlass, in: Capsule())
+            self.background {
+                Color.clear
+                    .glassEffect(baseGlass, in: Capsule())
+                    .allowsHitTesting(false)
+            }
         } else {
             self
                 .background((tint ?? Color.primary.opacity(0.06)), in: Capsule())

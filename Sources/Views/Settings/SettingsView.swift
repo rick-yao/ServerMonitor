@@ -2,25 +2,36 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
-    @Bindable var store: MonitorStore
+    enum Tab: Hashable {
+        case general
+        case displayAndNetwork
+        case menuBar
+    }
 
-    init(store: MonitorStore) {
+    @Bindable var store: MonitorStore
+    @State private var selectedTab: Tab
+
+    init(store: MonitorStore, initialTab: Tab = .general) {
         self.store = store
+        self._selectedTab = State(initialValue: initialTab)
     }
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             generalTab
+                .tag(Tab.general)
                 .tabItem {
                     Label("通用", systemImage: "gearshape")
                 }
 
             displayAndNetworkTab
+                .tag(Tab.displayAndNetwork)
                 .tabItem {
                     Label("显示与网络", systemImage: "network")
                 }
 
             menuBarTab
+                .tag(Tab.menuBar)
                 .tabItem {
                     Label("菜单栏", systemImage: "menubar.rectangle")
                 }
