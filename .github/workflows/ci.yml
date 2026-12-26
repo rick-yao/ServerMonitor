@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test-macos:
-    name: Build & Test (macOS)
+  build-and-test:
+    name: Build & Test (macOS + iOS)
     runs-on: macos-26
 
     steps:
@@ -40,13 +40,15 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Generate macOS Xcode project
-        run: xcodegen generate
-
       - name: Show toolchain info
         run: |
           sw_vers
           xcodebuild -version
+
+      - name: Generate macOS & iOS Xcode projects
+        run: |
+          xcodegen generate
+          (cd iOS && xcodegen generate)
 
       - name: Run macOS unit tests
         run: |
@@ -77,30 +79,6 @@ jobs:
             echo "::error::Unexpected linkage to Charts.framework"
             exit 1
           fi
-
-  build-and-test-ios:
-    name: Build & Test (iOS)
-    runs-on: macos-26
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-
-      - name: Generate iOS Xcode project
-        run: |
-          cd iOS
-          xcodegen generate
-
-      - name: Show toolchain info
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
 
       - name: Build iOS app (generic device, unsigned)
         run: |
