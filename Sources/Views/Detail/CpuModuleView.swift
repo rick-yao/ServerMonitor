@@ -158,77 +158,109 @@ struct CpuModuleView: View {
     }
 
     private var compactCoreBarsGrid: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 6),
-            GridItem(.flexible(), spacing: 6)
-        ]
-
-        return LazyVGrid(columns: columns, spacing: 4) {
-            ForEach(cpu.perCoreUsage) { core in
-                HStack(spacing: 5) {
-                    Text("C\(core.id)")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 26, alignment: .leading)
-
-                    CapsuleProgressBar(
-                        ratio: core.usagePercent / 100.0,
-                        tint: coreUsageColor(core.usagePercent),
-                        height: 5.5
-                    )
-
-                    Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .monospacedDigit()
-                        .frame(width: 36, alignment: .trailing)
+        let cores = cpu.perCoreUsage
+        let rowCount = (cores.count + 1) / 2
+        return VStack(spacing: 4) {
+            ForEach(0..<rowCount, id: \.self) { row in
+                HStack(spacing: 6) {
+                    coreBarCell(cores[row * 2])
+                    if row * 2 + 1 < cores.count {
+                        coreBarCell(cores[row * 2 + 1])
+                    } else {
+                        Color.clear.frame(maxWidth: .infinity)
+                    }
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .help("核心 \(core.id): \(formatPercent(core.usagePercent))")
             }
         }
     }
 
+    private func coreBarCell(_ core: CoreUsage) -> some View {
+        HStack(spacing: 5) {
+            Text("C\(core.id)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .frame(width: 26, alignment: .leading)
+
+            CapsuleProgressBar(
+                ratio: core.usagePercent / 100.0,
+                tint: coreUsageColor(core.usagePercent),
+                height: 5.5
+            )
+
+            Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
+                .font(.system(size: 11.5, weight: .medium))
+                .monospacedDigit()
+                .frame(width: 36, alignment: .trailing)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .help("核心 \(core.id): \(formatPercent(core.usagePercent))")
+    }
+
     private var heatmapCoreGrid: some View {
-        let columns = [
-            GridItem(.adaptive(minimum: 46, maximum: 60), spacing: 4)
-        ]
-        // Align ScrollView height to exact integer rows (34pt tile + 4pt spacing):
-        // 2 rows = 72pt, 3 rows = 110pt -> never slices a row of core badges in half.
+        let cores = cpu.perCoreUsage
+        let columnCount = isCompactColumn ? 7 : 12
+        let totalRows = max(1, (cores.count + columnCount - 1) / columnCount)
+        // Exact integer row heights (34pt tile + 4pt spacing) with fixed-column VStack/HStack
+        // (zero adaptive LazyVGrid recalculation, zero per-tile AppKit tooltip rects, zero Canvas text resolve!).
         let tileHeight: CGFloat = 34
         let rowSpacing: CGFloat = 4
-        let visibleRows = cpu.perCoreUsage.count <= 14 ? 2 : 3
-        let gridHeight = CGFloat(visibleRows) * tileHeight + CGFloat(visibleRows - 1) * rowSpacing
+        let visibleRows = min(3, totalRows)
+        let scrollHeight = CGFloat(visibleRows) * tileHeight + CGFloat(visibleRows - 1) * rowSpacing
 
-        return ScrollView {
-            LazyVGrid(columns: columns, spacing: rowSpacing) {
-                ForEach(cpu.perCoreUsage) { core in
-                    let color = coreUsageColor(core.usagePercent)
-                    let fillOpacity = heatmapOpacity(for: core.usagePercent)
-
-                    VStack(spacing: 0.5) {
-                        Text("C\(core.id)")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
-                            .font(.system(size: 11, weight: .semibold))
-                            .monospacedDigit()
+        let gridBody = VStack(spacing: rowSpacing) {
+            ForEach(0..<totalRows, id: \.self) { row in
+                let start = row * columnCount
+                let end = min(cores.count, start + columnCount)
+                HStack(spacing: 4) {
+                    ForEach(start..<end, id: \.self) { idx in
+                        heatmapCoreTile(cores[idx], tileHeight: tileHeight)
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: tileHeight)
-                    .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(color.opacity(0.32), lineWidth: 0.6)
-                    )
-                    .help("核心 \(core.id): \(formatPercent(core.usagePercent))")
+                    if end - start < columnCount {
+                        ForEach(0..<(columnCount - (end - start)), id: \.self) { _ in
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: tileHeight)
+                        }
+                    }
                 }
             }
         }
-        .frame(height: gridHeight)
+
+        return Group {
+            if totalRows <= 3 {
+                gridBody
+            } else {
+                ScrollView {
+                    gridBody
+                }
+                .frame(height: scrollHeight)
+            }
+        }
+    }
+
+    private func heatmapCoreTile(_ core: CoreUsage, tileHeight: CGFloat) -> some View {
+        let color = coreUsageColor(core.usagePercent)
+        let fillOpacity = heatmapOpacity(for: core.usagePercent)
+
+        return VStack(spacing: 0.5) {
+            Text("C\(core.id)")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: tileHeight)
+        .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(color.opacity(0.32), lineWidth: 0.6)
+        )
     }
 
     private func coreUsageColor(_ percent: Double) -> Color {

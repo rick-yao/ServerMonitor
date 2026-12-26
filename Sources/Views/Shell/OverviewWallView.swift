@@ -8,6 +8,7 @@ struct OverviewWallView: View {
     @State private var quickSearchText: String = ""
     @State private var serverPendingDelete: ServerConfig?
     @State private var draggingServerID: UUID?
+    @State private var isCompactSummaryBar: Bool = false
 
     enum StatusFilter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -143,28 +144,37 @@ struct OverviewWallView: View {
     // MARK: - Top Summary Bar
 
     private var summaryBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                summaryMetricsStrip
-                Spacer(minLength: 8)
-                summaryFilterPicker
-                summarySearchField(width: 175)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    summaryMetricsStrip
-                    Spacer(minLength: 0)
+        Group {
+            if isCompactSummaryBar {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        summaryMetricsStrip
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 10) {
+                        summaryFilterPicker
+                        summarySearchField(width: nil)
+                    }
                 }
-                HStack(spacing: 10) {
+            } else {
+                HStack(spacing: 12) {
+                    summaryMetricsStrip
+                    Spacer(minLength: 8)
                     summaryFilterPicker
-                    summarySearchField(width: nil)
+                    summarySearchField(width: 175)
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .liquidGlassCard(cornerRadius: 16)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width < 670
+        } action: { compact in
+            if compact != isCompactSummaryBar {
+                isCompactSummaryBar = compact
+            }
+        }
     }
 
     private var summaryMetricsStrip: some View {

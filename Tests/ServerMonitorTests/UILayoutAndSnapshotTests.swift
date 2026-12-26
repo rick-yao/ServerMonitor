@@ -311,4 +311,64 @@ struct UILayoutAndSnapshotTests {
         window.orderOut(nil)
         window.contentView = nil
     }
+
+    // MARK: - 6. Live Resize Frame-Time Profiler (opt-in via SM_BENCH_RESIZE=1)
+
+    @Test("Profiles per-frame live resize latency across Detail modules")
+    func profileDetailLiveResize() throws {
+        guard ProcessInfo.processInfo.environment["SM_BENCH_RESIZE"] == "1" else { return }
+
+        let (store, suiteName) = makeDemoStore(selectSecondServer: true)
+        defer { cleanupStore(store, suiteName: suiteName) }
+        let runtime = try #require(store.servers.dropFirst().first)
+        let snapshot = try #require(runtime.latestSnapshot)
+        let history = runtime.history.suffix(for: .fiveMinutes, relativeTo: runtime.lastUpdated ?? Date())
+        let refDate = runtime.lastUpdated ?? Date()
+
+        func bench<V: View>(_ label: String, _ view: V, startSize: CGSize = CGSize(width: 1180, height: 860)) {
+            let hosting = NSHostingView(rootView: view)
+            let window = NSWindow(
+                contentRect: NSRect(origin: NSPoint(x: -12000, y: -12000), size: startSize),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            window.setContentSize(startSize)
+            window.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            let frames = 30
+            let t0 = CFAbsoluteTimeGetCurrent()
+            for i in 1...frames {
+                let sz = CGSize(width: startSize.width + CGFloat(i * 4), height: startSize.height + CGFloat(i * 2))
+                window.setContentSize(sz)
+                window.layoutIfNeeded()
+                hosting.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+            }
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            let perFrame = elapsedMs / Double(frames)
+            print(String(format: "[RESIZE_BENCH] %-28s total=%6.1fms  avg=%5.2fms/frame", (label as NSString).utf8String!, elapsedMs, perFrame))
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        bench("OverviewWallView", OverviewWallView(store: store))
+        bench("MainWindow + Detail (full)", MainWindowView(store: store) { rt in ServerDetailView(runtime: rt, store: store) })
+        bench("ServerDetailView (full)", ServerDetailView(runtime: runtime, store: store))
+        bench("8x liquidGlassCard empty", VStack(spacing: 8) { ForEach(0..<8, id: \.self) { _ in Color.clear.frame(height: 80).liquidGlassCard(cornerRadius: 16) } }.padding(12))
+        bench("8x plain card empty", VStack(spacing: 8) { ForEach(0..<8, id: \.self) { _ in RoundedRectangle(cornerRadius: 16).fill(Color.primary.opacity(0.05)).frame(height: 80) } }.padding(12))
+        bench("1x LightweightChart", LightweightTimeSeriesChart(history: history, xDomain: DetailDashboardHelpers.chartXDomain(referenceDate: refDate, range: .fiveMinutes), fixedYMax: 100, timeRange: .fiveMinutes, yLabelWidth: 34, yLabel: { "\(Int($0))%" }, series: [LightweightChartSeries(color: .blue, fillTopOpacity: 0.22, value: \.cpuTotal), LightweightChartSeries(color: .cyan, value: \.cpuUser)]) { _ in EmptyView() }.frame(height: 120))
+        bench("BasicInfoHeaderView", BasicInfoHeaderView(runtime: runtime, store: store))
+        bench("CpuModuleView", CpuModuleView(cpu: snapshot.cpu, staticInfo: runtime.staticInfo, history: history, timeRange: .fiveMinutes, referenceDate: refDate, isCompactColumn: true))
+        bench("MemoryModuleView", MemoryModuleView(memory: snapshot.memory, history: history, timeRange: .fiveMinutes, referenceDate: refDate))
+        bench("NetworkModuleView", NetworkModuleView(serverID: runtime.id, network: snapshot.network, history: history, timeRange: .fiveMinutes, speedUnit: .bytesPerSec, defaultShowVirtual: false, referenceDate: refDate, isCompactColumn: true))
+        bench("DiskModuleView", DiskModuleView(mounts: snapshot.diskMounts, diskIO: snapshot.diskIO, history: history, timeRange: .fiveMinutes, defaultShowAllMounts: false, referenceDate: refDate, isWideLayout: false))
+        bench("ProcessThreadModuleView", ProcessThreadModuleView(summary: snapshot.processSummary, processes: snapshot.topProcesses))
+        bench("GPUModuleView", GPUModuleView(summary: snapshot.gpus, history: history, timeRange: .fiveMinutes, referenceDate: refDate))
+        bench("ContainerModuleView", ContainerModuleView(summary: snapshot.containers))
+    }
 }

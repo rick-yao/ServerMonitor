@@ -85,6 +85,12 @@ struct DiskModuleView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .padding(.vertical, 12)
+            } else if list.count <= 3 {
+                VStack(spacing: 5) {
+                    ForEach(list) { mount in
+                        mountRow(mount)
+                    }
+                }
             } else {
                 let idealListHeight = min(132, max(80, CGFloat(list.count) * 44))
                 ScrollView {

@@ -18,6 +18,7 @@ struct ServerDetailView: View {
     let store: MonitorStore
 
     @State private var layoutMode: DetailLayoutMode = .wideThreeCol
+    @State private var isLiveResizing: Bool = false
 
     init(runtime: ServerRuntimeState, store: MonitorStore) {
         self.runtime = runtime
@@ -50,7 +51,7 @@ struct ServerDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if isConnectionDegraded {
                     ConnectionStatusBanner(runtime: runtime, store: store)
                 }
@@ -68,9 +69,16 @@ struct ServerDetailView: View {
             .padding(12)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        .environment(\.isWindowLiveResizing, isLiveResizing)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .background(LiquidGlassCanvasBackground())
         .navigationTitle(runtime.config.name)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willStartLiveResizeNotification)) { _ in
+            if !isLiveResizing { isLiveResizing = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { _ in
+            if isLiveResizing { isLiveResizing = false }
+        }
         .onGeometryChange(for: DetailLayoutMode.self) { proxy in
             let w = proxy.size.width
             if w >= 1140 { return .wideThreeCol }
@@ -99,8 +107,8 @@ struct ServerDetailView: View {
         let range = selectedTimeRange
 
         if isWideThreeColumn {
-            // Row 1: 3-column equal-width & equal-height Bento (CPU | Memory & Swap | Network)
-            HStack(alignment: .top, spacing: 10) {
+            // Row 1: 3-column equal-width & equal-height Bento (single-pass EqualHeightRowLayout, zero fixedSize double-pass)
+            EqualHeightRowLayout(spacing: 10, weights: [1, 1, 1]) {
                 CpuModuleView(
                     cpu: snapshot.cpu,
                     staticInfo: runtime.staticInfo,
@@ -109,7 +117,6 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isCompactColumn: true
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 MemoryModuleView(
                     memory: snapshot.memory,
@@ -117,7 +124,6 @@ struct ServerDetailView: View {
                     timeRange: range,
                     referenceDate: refDate
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 NetworkModuleView(
                     serverID: runtime.id,
@@ -129,13 +135,11 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isCompactColumn: true
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .environment(\.detailCardFillHeight, true)
-            .fixedSize(horizontal: false, vertical: true)
 
-            // Row 2: 2-column equal-height asymmetric Bento (Disk 41% | Processes & Threads 59%)
-            HStack(alignment: .top, spacing: 10) {
+            // Row 2: 2-column equal-height asymmetric Bento (Disk 39% | Processes & Threads 61%)
+            EqualHeightRowLayout(spacing: 10, weights: [0.39, 0.61]) {
                 DiskModuleView(
                     mounts: snapshot.diskMounts,
                     diskIO: snapshot.diskIO,
@@ -145,16 +149,13 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isWideLayout: false
                 )
-                .frame(minWidth: 340, maxWidth: 460, maxHeight: .infinity, alignment: .top)
 
                 ProcessThreadModuleView(
                     summary: snapshot.processSummary,
                     processes: snapshot.topProcesses
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .environment(\.detailCardFillHeight, true)
-            .fixedSize(horizontal: false, vertical: true)
         } else if isTwoColumnLayout {
             CpuModuleView(
                 cpu: snapshot.cpu,
@@ -165,14 +166,13 @@ struct ServerDetailView: View {
                 isCompactColumn: false
             )
 
-            HStack(alignment: .top, spacing: 10) {
+            EqualHeightRowLayout(spacing: 10, weights: [1, 1]) {
                 MemoryModuleView(
                     memory: snapshot.memory,
                     history: window,
                     timeRange: range,
                     referenceDate: refDate
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 NetworkModuleView(
                     serverID: runtime.id,
@@ -184,12 +184,10 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isCompactColumn: true
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .environment(\.detailCardFillHeight, true)
-            .fixedSize(horizontal: false, vertical: true)
 
-            HStack(alignment: .top, spacing: 10) {
+            EqualHeightRowLayout(spacing: 10, weights: [1, 1]) {
                 DiskModuleView(
                     mounts: snapshot.diskMounts,
                     diskIO: snapshot.diskIO,
@@ -199,16 +197,13 @@ struct ServerDetailView: View {
                     referenceDate: refDate,
                     isWideLayout: false
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 ProcessThreadModuleView(
                     summary: snapshot.processSummary,
                     processes: snapshot.topProcesses
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .environment(\.detailCardFillHeight, true)
-            .fixedSize(horizontal: false, vertical: true)
         } else {
             CpuModuleView(
                 cpu: snapshot.cpu,
@@ -527,10 +522,93 @@ private struct DetailCardFillHeightKey: EnvironmentKey {
     static let defaultValue: Bool = false
 }
 
+private struct IsWindowLiveResizingKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
 extension EnvironmentValues {
     var detailCardFillHeight: Bool {
         get { self[DetailCardFillHeightKey.self] }
         set { self[DetailCardFillHeightKey.self] = newValue }
+    }
+
+    var isWindowLiveResizing: Bool {
+        get { self[IsWindowLiveResizingKey.self] }
+        set { self[IsWindowLiveResizingKey.self] = newValue }
+    }
+}
+
+/// Single-pass weighted horizontal bento row layout that sizes every card to the tallest card
+/// in the row without `.fixedSize(horizontal: false, vertical: true)` multi-pass recursion.
+struct EqualHeightRowLayout: Layout {
+    var spacing: CGFloat = 10
+    var weights: [CGFloat]
+
+    struct Cache {
+        var lastWidth: CGFloat = -1
+        var colWidths: [CGFloat] = []
+        var rowHeight: CGFloat = 0
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.lastWidth = -1
+    }
+
+    private func computeMetrics(totalWidth: CGFloat, subviews: Subviews, cache: inout Cache) -> ([CGFloat], CGFloat) {
+        let count = subviews.count
+        guard count > 0 else { return ([], 0) }
+        if abs(cache.lastWidth - totalWidth) < 0.5, cache.colWidths.count == count {
+            return (cache.colWidths, cache.rowHeight)
+        }
+
+        let totalSpacing = spacing * CGFloat(max(0, count - 1))
+        let availableWidth = max(0, totalWidth - totalSpacing)
+        let effectiveWeights: [CGFloat] = (0..<count).map { idx in
+            idx < weights.count ? max(0.01, weights[idx]) : 1.0
+        }
+        let weightSum = effectiveWeights.reduce(0, +)
+
+        var colWidths: [CGFloat] = []
+        colWidths.reserveCapacity(count)
+        var maxH: CGFloat = 0
+
+        for i in 0..<count {
+            let w = (availableWidth * (effectiveWeights[i] / weightSum)).rounded(.down)
+            colWidths.append(w)
+            let measured = subviews[i].sizeThatFits(ProposedViewSize(width: w, height: nil))
+            if measured.height > maxH {
+                maxH = measured.height
+            }
+        }
+
+        cache.lastWidth = totalWidth
+        cache.colWidths = colWidths
+        cache.rowHeight = maxH
+        return (colWidths, maxH)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width ?? 900
+        let (_, maxH) = computeMetrics(totalWidth: width, subviews: subviews, cache: &cache)
+        return CGSize(width: width, height: maxH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let (colWidths, maxH) = computeMetrics(totalWidth: bounds.width, subviews: subviews, cache: &cache)
+        var x = bounds.minX
+        for i in 0..<subviews.count {
+            let w = colWidths[i]
+            subviews[i].place(
+                at: CGPoint(x: x, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: w, height: maxH)
+            )
+            x += w + spacing
+        }
     }
 }
 

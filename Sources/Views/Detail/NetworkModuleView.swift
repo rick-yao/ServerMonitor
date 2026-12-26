@@ -254,56 +254,66 @@ struct NetworkModuleView: View {
         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
+    @ViewBuilder
     private func perInterfaceTable(interfaces: [NetworkInterfaceMetrics]) -> some View {
-        let tableHeight = min(68, max(26, CGFloat(interfaces.count) * 24))
-        return ScrollView {
-            VStack(spacing: 2.5) {
-                ForEach(interfaces) { iface in
-                    let isSelected = selectedInterfaceName == iface.name
-                    Button {
-                        selectedInterfaceName = isSelected ? nil : iface.name
-                    } label: {
-                        HStack(spacing: 6) {
-                            HStack(spacing: 4) {
-                                Text(iface.name)
-                                    .font(AppTypography.rowPrimary)
-                                    .lineLimit(1)
-                                if iface.isVirtual {
-                                    Text("虚")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 3.5)
-                                        .background(Color.primary.opacity(0.07), in: Capsule())
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Text("↓\(formatSpeed(iface.rxBytesPerSec, unit: speedUnit))")
-                                .font(AppTypography.codeMeta)
-                                .foregroundStyle(.blue)
-                                .monospacedDigit()
-                                .lineLimit(1)
-
-                            Text("↑\(formatSpeed(iface.txBytesPerSec, unit: speedUnit))")
-                                .font(AppTypography.codeMeta)
-                                .foregroundStyle(.green)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(
-                            isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.025),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .help("\(iface.name) · 开机累计 ↓\(formatBytes(iface.bootRxBytes)) ↑\(formatBytes(iface.bootTxBytes))")
-                }
+        let content = VStack(spacing: 2.5) {
+            ForEach(interfaces) { iface in
+                interfaceRow(iface)
             }
         }
-        .frame(height: tableHeight)
+
+        if interfaces.count <= 3 {
+            content
+        } else {
+            ScrollView {
+                content
+            }
+            .frame(height: 68)
+        }
+    }
+
+    private func interfaceRow(_ iface: NetworkInterfaceMetrics) -> some View {
+        let isSelected = selectedInterfaceName == iface.name
+        return Button {
+            selectedInterfaceName = isSelected ? nil : iface.name
+        } label: {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Text(iface.name)
+                        .font(AppTypography.rowPrimary)
+                        .lineLimit(1)
+                    if iface.isVirtual {
+                        Text("虚")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 3.5)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text("↓\(formatSpeed(iface.rxBytesPerSec, unit: speedUnit))")
+                    .font(AppTypography.codeMeta)
+                    .foregroundStyle(.blue)
+                    .monospacedDigit()
+                    .lineLimit(1)
+
+                Text("↑\(formatSpeed(iface.txBytesPerSec, unit: speedUnit))")
+                    .font(AppTypography.codeMeta)
+                    .foregroundStyle(.green)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.025),
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .help("\(iface.name) · 开机累计 ↓\(formatBytes(iface.bootRxBytes)) ↑\(formatBytes(iface.bootTxBytes))")
     }
 }

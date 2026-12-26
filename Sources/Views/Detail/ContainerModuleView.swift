@@ -42,7 +42,6 @@ struct ContainerModuleView: View {
     @State private var searchText: String = ""
     @State private var sortField: SortField = .state
     @State private var isDescending: Bool = false
-    @State private var hoveredID: String?
     @State private var widthTier: ContainerWidthTier = .wide
 
     private var showPortsColumn: Bool {
@@ -236,16 +235,18 @@ struct ContainerModuleView: View {
     // MARK: - Filter Toolbar
 
     private var filterToolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                statusFilterPicker
-                Spacer(minLength: 8)
-                searchField(width: 185)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                statusFilterPicker
-                searchField(width: nil)
+        Group {
+            if widthTier == .wide || widthTier == .medium {
+                HStack(spacing: 8) {
+                    statusFilterPicker
+                    Spacer(minLength: 8)
+                    searchField(width: 185)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    statusFilterPicker
+                    searchField(width: nil)
+                }
             }
         }
     }
@@ -313,9 +314,15 @@ struct ContainerModuleView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 68)
+            } else if rows.count <= 8 {
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, container in
+                        containerRow(container, isEven: index.isMultiple(of: 2))
+                    }
+                }
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, container in
                             containerRow(container, isEven: index.isMultiple(of: 2))
                         }
@@ -378,7 +385,6 @@ struct ContainerModuleView: View {
     }
 
     private func containerRow(_ container: ContainerEntry, isEven: Bool) -> some View {
-        let isHovered = hoveredID == container.id
         let dotColor = stateDotColor(for: container)
 
         return HStack(spacing: 8) {
@@ -419,7 +425,6 @@ struct ContainerModuleView: View {
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .help("ID: \(container.id)\n名称: \(container.name)\n镜像: \(container.image)\n状态: \(container.statusText)\(container.ports.isEmpty ? "" : "\n端口: \(container.ports)")")
 
             if showImageColumn {
                 Text(container.image)
@@ -428,7 +433,6 @@ struct ContainerModuleView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .help(container.image)
             }
 
             Text(container.statusText.isEmpty ? container.state.label : container.statusText)
@@ -437,7 +441,6 @@ struct ContainerModuleView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: statusColumnWidth, alignment: .leading)
-                .help(container.statusText)
 
             if showPortsColumn {
                 Text(container.compactPorts)
@@ -446,7 +449,6 @@ struct ContainerModuleView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(width: 112, alignment: .leading)
-                    .help(container.ports.isEmpty ? "未暴露端口" : container.ports)
             }
 
             if let cpu = container.cpuPercent {
@@ -455,7 +457,6 @@ struct ContainerModuleView: View {
                     .foregroundStyle(cpuValueColor(cpu))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
                     .frame(width: 60, alignment: .trailing)
             } else {
                 Text("--")
@@ -470,9 +471,7 @@ struct ContainerModuleView: View {
                     .foregroundStyle(memoryValueColor(container.memoryPercent ?? 0))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
                     .frame(width: 82, alignment: .trailing)
-                    .help(memoryTooltip(for: container))
             } else {
                 Text("--")
                     .font(AppTypography.metricValue)
@@ -482,18 +481,7 @@ struct ContainerModuleView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(
-            isHovered
-                ? Color.accentColor.opacity(0.09)
-                : (isEven ? Color.clear : Color.primary.opacity(0.02))
-        )
-        .onHover { hovering in
-            if hovering {
-                hoveredID = container.id
-            } else if hoveredID == container.id {
-                hoveredID = nil
-            }
-        }
+        .background(isEven ? Color.clear : Color.primary.opacity(0.025))
     }
 
     private func emptyNotice(icon: String, color: Color, title: String, subtitle: String?) -> some View {

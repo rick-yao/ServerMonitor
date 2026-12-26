@@ -385,21 +385,44 @@ struct BasicInfoHeaderView: View {
 
 /// Auto-wrapping horizontal flow layout so metadata chips wrap cleanly to additional lines
 /// instead of truncating into ellipses when fonts are larger or the window is narrower.
+/// Caches subview measurements across `sizeThatFits` and `placeSubviews` to avoid double measurement during live resize.
 struct MetadataFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 8
     var verticalSpacing: CGFloat = 6
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    struct Cache {
+        var lastMaxWidth: CGFloat = -1
+        var itemSizes: [CGSize] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.lastMaxWidth = -1
+    }
+
+    private func measuredSizes(maxWidth: CGFloat, subviews: Subviews, cache: inout Cache) -> [CGSize] {
+        if abs(cache.lastMaxWidth - maxWidth) < 0.5, cache.itemSizes.count == subviews.count {
+            return cache.itemSizes
+        }
+        let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
+        let sizes = subviews.map { $0.sizeThatFits(itemProposal) }
+        cache.lastMaxWidth = maxWidth
+        cache.itemSizes = sizes
+        return sizes
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
+        let sizes = measuredSizes(maxWidth: maxWidth, subviews: subviews, cache: &cache)
         var currentX: CGFloat = 0
         var currentY: CGFloat = 0
         var rowHeight: CGFloat = 0
         var usedWidth: CGFloat = 0
 
-        for subview in subviews {
-            let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
-            let size = subview.sizeThatFits(itemProposal)
-
+        for size in sizes {
             if currentX > 0 && currentX + size.width > maxWidth {
                 currentX = 0
                 currentY += rowHeight + verticalSpacing
@@ -417,16 +440,15 @@ struct MetadataFlowLayout: Layout {
         )
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         let maxWidth = bounds.width
+        let sizes = measuredSizes(maxWidth: maxWidth, subviews: subviews, cache: &cache)
         var currentX: CGFloat = 0
         var currentY: CGFloat = 0
         var rowHeight: CGFloat = 0
 
-        for subview in subviews {
-            let itemProposal = ProposedViewSize(width: maxWidth, height: nil)
-            let size = subview.sizeThatFits(itemProposal)
-
+        for (index, subview) in subviews.enumerated() {
+            let size = sizes[index]
             if currentX > 0 && currentX + size.width > maxWidth {
                 currentX = 0
                 currentY += rowHeight + verticalSpacing

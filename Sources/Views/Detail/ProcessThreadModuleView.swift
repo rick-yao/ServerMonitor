@@ -33,7 +33,6 @@ struct ProcessThreadModuleView: View {
 
     @State private var sortField: SortField = .cpu
     @State private var isDescending: Bool = true
-    @State private var hoveredPID: Int?
     @State private var widthTier: ProcessWidthTier = .full
 
     private var showUserColumn: Bool {
@@ -135,7 +134,7 @@ struct ProcessThreadModuleView: View {
                 .opacity(0.6)
 
             ScrollView {
-                LazyVStack(spacing: 0) {
+                VStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, proc in
                         processRow(proc, isEven: index.isMultiple(of: 2))
                     }
@@ -196,9 +195,7 @@ struct ProcessThreadModuleView: View {
     }
 
     private func processRow(_ proc: ProcessEntry, isEven: Bool) -> some View {
-        let isHovered = hoveredPID == proc.pid
-
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Text("\(proc.pid)")
                 .font(AppTypography.codeMeta)
                 .foregroundStyle(.secondary)
@@ -212,7 +209,6 @@ struct ProcessThreadModuleView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .help(proc.command)
 
             if showUserColumn {
                 Text(proc.user)
@@ -237,7 +233,6 @@ struct ProcessThreadModuleView: View {
                 .foregroundStyle(cpuValueColor(proc.cpuPercent))
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
                 .frame(width: 62, alignment: .trailing)
 
             Text(formatPercent(proc.memoryPercent))
@@ -245,23 +240,11 @@ struct ProcessThreadModuleView: View {
                 .foregroundStyle(memoryValueColor(proc.memoryPercent))
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
                 .frame(width: 58, alignment: .trailing)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4.5)
-        .background(
-            isHovered
-                ? Color.accentColor.opacity(0.09)
-                : (isEven ? Color.clear : Color.primary.opacity(0.02))
-        )
-        .onHover { hovering in
-            if hovering {
-                hoveredPID = proc.pid
-            } else if hoveredPID == proc.pid {
-                hoveredPID = nil
-            }
-        }
+        .background(isEven ? Color.clear : Color.primary.opacity(0.025))
     }
 
     private func cpuValueColor(_ value: Double) -> Color {

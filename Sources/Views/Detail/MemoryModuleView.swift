@@ -69,16 +69,16 @@ struct MemoryModuleView: View {
 
                 stackedMemoryBar
 
-                // Compact 2x2 breakdown grid
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
-                    alignment: .leading,
-                    spacing: 4
-                ) {
-                    memoryStatRow(color: usedAccentColor, title: "已用", value: formatBytes(memory.usedBytes))
-                    memoryStatRow(color: .teal, title: "缓存", value: formatBytes(memory.cachedBytes))
-                    memoryStatRow(color: .indigo, title: "缓冲", value: formatBytes(memory.buffersBytes))
-                    memoryStatRow(color: .secondary.opacity(0.45), title: "可用", value: formatBytes(memory.availableBytes))
+                // Compact 2x2 breakdown grid (plain HStack rows — zero LazyVGrid overhead)
+                VStack(spacing: 4) {
+                    HStack(spacing: 6) {
+                        memoryStatRow(color: usedAccentColor, title: "已用", value: formatBytes(memory.usedBytes))
+                        memoryStatRow(color: .teal, title: "缓存", value: formatBytes(memory.cachedBytes))
+                    }
+                    HStack(spacing: 6) {
+                        memoryStatRow(color: .indigo, title: "缓冲", value: formatBytes(memory.buffersBytes))
+                        memoryStatRow(color: .secondary.opacity(0.45), title: "可用", value: formatBytes(memory.availableBytes))
+                    }
                 }
 
                 // Inline compact Swap bar
@@ -117,31 +117,30 @@ struct MemoryModuleView: View {
 
     private var stackedMemoryBar: some View {
         let segments = barSegments
-        return GeometryReader { geo in
-            let width = geo.size.width
-            HStack(spacing: 1) {
-                if segments.used > 0.002 {
-                    Rectangle()
-                        .fill(usedAccentColor)
-                        .frame(width: max(2, width * segments.used))
-                }
-                if segments.cached > 0.002 {
-                    Rectangle()
-                        .fill(Color.teal)
-                        .frame(width: max(2, width * segments.cached))
-                }
-                if segments.buffers > 0.002 {
-                    Rectangle()
-                        .fill(Color.indigo)
-                        .frame(width: max(2, width * segments.buffers))
-                }
-                Rectangle()
-                    .fill(Color.primary.opacity(0.09))
-                    .frame(maxWidth: .infinity)
+        let usedColor = usedAccentColor
+        return Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 1, h > 0 else { return }
+            let bg = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: h * 0.5)
+            context.clip(to: bg)
+            context.fill(bg, with: .color(Color.primary.opacity(0.09)))
+
+            var x: CGFloat = 0
+            let gap: CGFloat = 1
+            let slices: [(Double, Color)] = [
+                (segments.used, usedColor),
+                (segments.cached, .teal),
+                (segments.buffers, .indigo)
+            ]
+            for (ratio, color) in slices where ratio > 0.002 {
+                let segW = max(2, w * CGFloat(ratio))
+                context.fill(Path(CGRect(x: x, y: 0, width: segW, height: h)), with: .color(color))
+                x += segW + gap
             }
-            .clipShape(Capsule())
         }
         .frame(height: 8)
+        .allowsHitTesting(false)
     }
 
     private func memoryStatRow(color: Color, title: String, value: String) -> some View {

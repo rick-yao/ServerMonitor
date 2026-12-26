@@ -79,7 +79,7 @@ struct GPUModuleView: View {
     @ViewBuilder
     private func singleDeviceLayout(_ device: GPUDeviceMetrics) -> some View {
         if isSideBySide {
-            HStack(alignment: .top, spacing: 14) {
+            EqualHeightRowLayout(spacing: 14, weights: [1, 1]) {
                 deviceCard(device, showTrendChart: false)
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
@@ -99,7 +99,6 @@ struct GPUModuleView: View {
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 deviceCard(device, showTrendChart: false)

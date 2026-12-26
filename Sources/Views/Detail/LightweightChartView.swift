@@ -24,7 +24,13 @@ struct LightweightChartSeries {
 }
 
 /// Zero-dependency native SwiftUI `Canvas` time-series chart replacing `Swift Charts`.
-/// Eliminates `Charts.framework` linkage, generic metadata overhead, and per-sample mark nodes.
+///
+/// Architecture for 60fps+ live window resizing:
+/// - **Zero `GeometryReader`** in the resting / resize path: axis labels use plain SwiftUI
+///   `VStack`/`HStack` + `Spacer()` around a pure-vector `Canvas(rendersAsynchronously: true)`.
+/// - **Zero `context.resolve(Text)` inside `Canvas`**: avoids expensive per-pixel CoreText
+///   re-resolution during live resize.
+/// - **Isolated hover overlay**: only mounts geometry/crosshair when the pointer is actively inside.
 struct LightweightTimeSeriesChart<HoverContent: View>: View {
     let history: [TimeSeriesPoint]
     let xDomain: ClosedRange<Date>
@@ -35,7 +41,9 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
     let series: [LightweightChartSeries]
     let hoverContent: (TimeSeriesPoint) -> HoverContent
 
-    @State private var hoverLocationX: CGFloat?
+    private let topPad: CGFloat = 5
+    private let bottomAxisHeight: CGFloat = 14
+    private let trailingPad: CGFloat = 4
 
     init(
         history: [TimeSeriesPoint],
@@ -90,143 +98,67 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
         let yMax = resolvedYMax
         let ticksY = yTicks
         let ticksX = xTicks
-        let topPad: CGFloat = 6
-        let bottomAxisHeight: CGFloat = 15
-        let trailingPad: CGFloat = 6
 
-        GeometryReader { geo in
-            let plotLeft = yLabelWidth + 4
-            let plotWidth = max(1, geo.size.width - plotLeft - trailingPad)
-            let plotHeight = max(1, geo.size.height - topPad - bottomAxisHeight)
-            let plotRect = CGRect(x: plotLeft, y: topPad, width: plotWidth, height: plotHeight)
+        HStack(alignment: .top, spacing: 4) {
+            // Y-axis labels (top -> mid -> bottom, plain SwiftUI Text — zero GeometryReader, zero Canvas text resolve)
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(yLabel(ticksY[2]))
+                Spacer(minLength: 0)
+                Text(yLabel(ticksY[1]))
+                Spacer(minLength: 0)
+                Text(yLabel(ticksY[0]))
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .frame(width: yLabelWidth, alignment: .trailing)
+            .padding(.bottom, bottomAxisHeight)
 
-            let hoveredPoint = nearestPoint(forHoverX: hoverLocationX, in: plotRect)
-            let hoveredX = hoveredPoint.map { xPosition(for: $0.timestamp, in: plotRect) }
-
-            ZStack(alignment: .topLeading) {
-                // Static data-driven curve layer (independent of hoverLocationX so cursor movement never rebuilds splines!)
+            // Plot canvas + X-axis labels
+            VStack(spacing: 1) {
                 LightweightChartPlotCanvas(
                     history: history,
                     xDomain: xDomain,
                     yMax: yMax,
                     ticksY: ticksY,
                     ticksX: ticksX,
-                    plotRect: plotRect,
+                    topPad: topPad,
+                    trailingPad: trailingPad,
                     series: series
                 )
-                .allowsHitTesting(false)
-
-                // Lightweight hover crosshair & dot overlay (only draws 1 line + 1 circle on cursor move)
-                if let hx = hoveredX, let hPoint = hoveredPoint {
-                    Canvas { context, _ in
-                        var rule = Path()
-                        rule.move(to: CGPoint(x: hx, y: plotRect.minY))
-                        rule.addLine(to: CGPoint(x: hx, y: plotRect.maxY))
-                        context.stroke(
-                            rule,
-                            with: .color(Color.secondary.opacity(0.45)),
-                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                        )
-
-                        if let primary = series.first {
-                            let hy = yPosition(for: primary.value(hPoint), yMax: yMax, in: plotRect)
-                            let dotRect = CGRect(x: hx - 3, y: hy - 3, width: 6, height: 6)
-                            context.fill(Path(ellipseIn: dotRect), with: .color(primary.color))
-                        }
-                    }
-                    .allowsHitTesting(false)
+                .overlay {
+                    LightweightChartHoverOverlay(
+                        history: history,
+                        xDomain: xDomain,
+                        yMax: yMax,
+                        topPad: topPad,
+                        trailingPad: trailingPad,
+                        primarySeries: series.first,
+                        hoverContent: hoverContent
+                    )
                 }
 
-                // Y-axis labels (leading)
-                ForEach(Array(ticksY.enumerated()), id: \.offset) { _, tick in
-                    let y = yPosition(for: tick, yMax: yMax, in: plotRect)
-                    Text(yLabel(tick))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .frame(width: yLabelWidth, alignment: .trailing)
-                        .position(x: yLabelWidth * 0.5, y: y)
-                        .allowsHitTesting(false)
-                }
-
-                // X-axis time labels (bottom)
                 HStack(spacing: 0) {
                     ForEach(Array(ticksX.enumerated()), id: \.offset) { index, tick in
                         Text(DetailDashboardHelpers.formatChartTime(tick, range: timeRange))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
                             .frame(
                                 maxWidth: .infinity,
                                 alignment: index == 0 ? .leading : (index == ticksX.count - 1 ? .trailing : .center)
                             )
                     }
                 }
-                .frame(width: plotWidth, height: bottomAxisHeight)
-                .offset(x: plotLeft, y: plotRect.maxY + 1)
-                .allowsHitTesting(false)
-
-                // Unified hover tooltip card clamped cleanly inside chart bounds
-                if let hPoint = hoveredPoint, let hx = hoveredX {
-                    hoverContent(hPoint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
-                        )
-                        .fixedSize()
-                        .position(
-                            x: min(max(plotLeft + 74, hx), geo.size.width - 74),
-                            y: max(12, topPad + 8)
-                        )
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    if location.x >= plotRect.minX && location.x <= plotRect.maxX {
-                        hoverLocationX = location.x
-                    } else {
-                        hoverLocationX = nil
-                    }
-                case .ended:
-                    hoverLocationX = nil
-                }
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(height: bottomAxisHeight)
+                .padding(.trailing, trailingPad)
             }
         }
     }
 
-    // MARK: - Coordinate & Curve Math
-
-    private func xPosition(for date: Date, in rect: CGRect) -> CGFloat {
-        let start = xDomain.lowerBound.timeIntervalSince1970
-        let span = max(1, xDomain.upperBound.timeIntervalSince1970 - start)
-        let ratio = (date.timeIntervalSince1970 - start) / span
-        let clamped = min(1.0, max(0.0, ratio))
-        return rect.minX + CGFloat(clamped) * rect.width
-    }
-
-    private func yPosition(for value: Double, yMax: Double, in rect: CGRect) -> CGFloat {
-        guard yMax > 0, value.isFinite else { return rect.maxY }
-        let clamped = min(1.0, max(0.0, value / yMax))
-        return rect.maxY - CGFloat(clamped) * rect.height
-    }
-
-    private func nearestPoint(forHoverX hoverX: CGFloat?, in rect: CGRect) -> TimeSeriesPoint? {
-        guard let hoverX, !history.isEmpty, rect.width > 0 else { return nil }
-        let ratio = Double((hoverX - rect.minX) / rect.width)
-        let clamped = min(1.0, max(0.0, ratio))
-        let start = xDomain.lowerBound.timeIntervalSince1970
-        let span = max(1, xDomain.upperBound.timeIntervalSince1970 - start)
-        let targetDate = Date(timeIntervalSince1970: start + span * clamped)
-        return DetailDashboardHelpers.nearestPoint(in: history, to: targetDate)
-    }
+    // MARK: - Curve & Scale Math
 
     /// Evenly subsamples a dense history window to at most `maxPoints` while preserving endpoints.
     static func decimate(_ points: [TimeSeriesPoint], maxPoints: Int) -> [TimeSeriesPoint] {
@@ -310,19 +242,40 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
     }
 }
 
-/// Separate data-driven curve `Canvas` isolated from hover state so moving the pointer
-/// across a chart only updates the lightweight crosshair overlay without rebuilding splines.
+/// Pure-vector asynchronous `Canvas` (ZERO `Text` resolution, ZERO `GeometryReader`).
 private struct LightweightChartPlotCanvas: View {
+    @Environment(\.isWindowLiveResizing) private var isLiveResizing
+
     let history: [TimeSeriesPoint]
     let xDomain: ClosedRange<Date>
     let yMax: Double
     let ticksY: [Double]
     let ticksX: [Date]
-    let plotRect: CGRect
+    let topPad: CGFloat
+    let trailingPad: CGFloat
     let series: [LightweightChartSeries]
 
     var body: some View {
-        Canvas { context, _ in
+        Canvas(rendersAsynchronously: true) { context, size in
+            let plotWidth = max(1, size.width - trailingPad)
+            let plotHeight = max(1, size.height - topPad - 2)
+            guard plotWidth > 4, plotHeight > 4 else { return }
+            let plotRect = CGRect(x: 0, y: topPad, width: plotWidth, height: plotHeight)
+
+            let startEpoch = xDomain.lowerBound.timeIntervalSince1970
+            let span = max(1.0, xDomain.upperBound.timeIntervalSince1970 - startEpoch)
+
+            func xPos(_ date: Date) -> CGFloat {
+                let ratio = min(1.0, max(0.0, (date.timeIntervalSince1970 - startEpoch) / span))
+                return plotRect.minX + CGFloat(ratio) * plotRect.width
+            }
+
+            func yPos(_ value: Double) -> CGFloat {
+                guard yMax > 0, value.isFinite else { return plotRect.maxY }
+                let ratio = min(1.0, max(0.0, value / yMax))
+                return plotRect.maxY - CGFloat(ratio) * plotRect.height
+            }
+
             // 1. Horizontal dashed gridlines
             for tick in ticksY {
                 let y = yPos(tick)
@@ -351,7 +304,7 @@ private struct LightweightChartPlotCanvas: View {
 
             guard history.count >= 2 else { return }
 
-            let sampledHistory = LightweightTimeSeriesChart<EmptyView>.decimate(history, maxPoints: 120)
+            let sampledHistory = LightweightTimeSeriesChart<EmptyView>.decimate(history, maxPoints: isLiveResizing ? 40 : 64)
             var clippedContext = context
             clippedContext.clip(to: Path(plotRect.insetBy(dx: 0, dy: -2)))
 
@@ -359,13 +312,26 @@ private struct LightweightChartPlotCanvas: View {
                 let cgPoints = sampledHistory.map { pt in
                     CGPoint(x: xPos(pt.timestamp), y: yPos(item.value(pt)))
                 }
-                let linePath = LightweightTimeSeriesChart<EmptyView>.makeMonotonePath(
-                    points: cgPoints,
-                    minY: plotRect.minY,
-                    maxY: plotRect.maxY
-                )
+                let linePath: Path
+                if isLiveResizing {
+                    var fastPath = Path()
+                    if let first = cgPoints.first {
+                        fastPath.move(to: first)
+                        for pt in cgPoints.dropFirst() {
+                            fastPath.addLine(to: pt)
+                        }
+                    }
+                    linePath = fastPath
+                } else {
+                    linePath = LightweightTimeSeriesChart<EmptyView>.makeMonotonePath(
+                        points: cgPoints,
+                        minY: plotRect.minY,
+                        maxY: plotRect.maxY
+                    )
+                }
 
-                if let topOpacity = item.fillTopOpacity,
+                if !isLiveResizing,
+                   let topOpacity = item.fillTopOpacity,
                    let first = cgPoints.first,
                    let last = cgPoints.last {
                     var areaPath = linePath
@@ -399,20 +365,107 @@ private struct LightweightChartPlotCanvas: View {
                 )
             }
         }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Zero-overhead hover crosshair & tooltip overlay. Renders `Color.clear` when not hovered
+/// so window resizing never invokes any hover layout or `GeometryReader` work.
+private struct LightweightChartHoverOverlay<HoverContent: View>: View {
+    let history: [TimeSeriesPoint]
+    let xDomain: ClosedRange<Date>
+    let yMax: Double
+    let topPad: CGFloat
+    let trailingPad: CGFloat
+    let primarySeries: LightweightChartSeries?
+    let hoverContent: (TimeSeriesPoint) -> HoverContent
+
+    @State private var hoverLocationX: CGFloat?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let location):
+                        hoverLocationX = location.x
+                    case .ended:
+                        hoverLocationX = nil
+                    }
+                }
+
+            if let hoverX = hoverLocationX, !history.isEmpty {
+                GeometryReader { geo in
+                    let plotWidth = max(1, geo.size.width - trailingPad)
+                    let plotHeight = max(1, geo.size.height - topPad - 2)
+                    let plotRect = CGRect(x: 0, y: topPad, width: plotWidth, height: plotHeight)
+
+                    if hoverX >= plotRect.minX && hoverX <= plotRect.maxX,
+                       let hPoint = nearestPoint(forHoverX: hoverX, in: plotRect) {
+                        let hx = xPosition(for: hPoint.timestamp, in: plotRect)
+
+                        ZStack(alignment: .topLeading) {
+                            Canvas { context, _ in
+                                var rule = Path()
+                                rule.move(to: CGPoint(x: hx, y: plotRect.minY))
+                                rule.addLine(to: CGPoint(x: hx, y: plotRect.maxY))
+                                context.stroke(
+                                    rule,
+                                    with: .color(Color.secondary.opacity(0.45)),
+                                    style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                                )
+
+                                if let primary = primarySeries {
+                                    let hy = yPosition(for: primary.value(hPoint), in: plotRect)
+                                    let dotRect = CGRect(x: hx - 3, y: hy - 3, width: 6, height: 6)
+                                    context.fill(Path(ellipseIn: dotRect), with: .color(primary.color))
+                                }
+                            }
+                            .allowsHitTesting(false)
+
+                            hoverContent(hPoint)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.75)
+                                )
+                                .fixedSize()
+                                .position(
+                                    x: min(max(74, hx), max(74, plotRect.width - 74)),
+                                    y: max(12, topPad + 8)
+                                )
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
     }
 
-    private func xPos(_ date: Date) -> CGFloat {
+    private func xPosition(for date: Date, in rect: CGRect) -> CGFloat {
         let start = xDomain.lowerBound.timeIntervalSince1970
         let span = max(1, xDomain.upperBound.timeIntervalSince1970 - start)
-        let ratio = (date.timeIntervalSince1970 - start) / span
-        let clamped = min(1.0, max(0.0, ratio))
-        return plotRect.minX + CGFloat(clamped) * plotRect.width
+        let ratio = min(1.0, max(0.0, (date.timeIntervalSince1970 - start) / span))
+        return rect.minX + CGFloat(ratio) * rect.width
     }
 
-    private func yPos(_ value: Double) -> CGFloat {
-        guard yMax > 0, value.isFinite else { return plotRect.maxY }
+    private func yPosition(for value: Double, in rect: CGRect) -> CGFloat {
+        guard yMax > 0, value.isFinite else { return rect.maxY }
         let clamped = min(1.0, max(0.0, value / yMax))
-        return plotRect.maxY - CGFloat(clamped) * plotRect.height
+        return rect.maxY - CGFloat(clamped) * rect.height
+    }
+
+    private func nearestPoint(forHoverX hoverX: CGFloat, in rect: CGRect) -> TimeSeriesPoint? {
+        guard rect.width > 0 else { return nil }
+        let ratio = min(1.0, max(0.0, Double((hoverX - rect.minX) / rect.width)))
+        let start = xDomain.lowerBound.timeIntervalSince1970
+        let span = max(1, xDomain.upperBound.timeIntervalSince1970 - start)
+        let targetDate = Date(timeIntervalSince1970: start + span * ratio)
+        return DetailDashboardHelpers.nearestPoint(in: history, to: targetDate)
     }
 }
 
@@ -423,7 +476,7 @@ struct LightweightSparklineView: View {
     let color: Color
 
     var body: some View {
-        Canvas { context, size in
+        Canvas(rendersAsynchronously: true) { context, size in
             guard values.count >= 2, size.width > 1, size.height > 1 else { return }
             let padTop: CGFloat = 2
             let padBottom: CGFloat = 1
