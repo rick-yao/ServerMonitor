@@ -1,7 +1,8 @@
 import AppKit
 
 /// Pure AppKit menu bar popover controller (`ZERO SwiftUI`, `ZERO AttributeGraph`).
-/// Keeps the resident menu bar agent process at ~12–16 MB RAM even after repeated popover opens/closes.
+/// Uses a clean top-to-bottom vertical layout with right-aligned monospaced values and
+/// fixed trailing columns so dynamic metric updates never jitter horizontally.
 @MainActor
 final class AppKitMenuBarPopoverController: NSViewController {
     private let store: MonitorStore
@@ -12,13 +13,19 @@ final class AppKitMenuBarPopoverController: NSViewController {
     private let onTogglePin: (UUID) -> Void
     private let onQuit: () -> Void
 
-    private let popoverWidth: CGFloat = 360
+    private let popoverWidth: CGFloat = 336
     private let rootStack = NSStackView()
     private let onlineCountLabel = NSTextField(labelWithString: "")
-    private let demoBadge = AppKitPillLabel(text: "演示", textColor: .systemOrange, fillColor: NSColor.systemOrange.withAlphaComponent(0.14))
+    private let demoBadge = AppKitPillLabel(
+        text: "演示",
+        textColor: .systemOrange,
+        fillColor: NSColor.systemOrange.withAlphaComponent(0.14)
+    )
     private let bodyContainer = NSStackView()
-    private let reconnectAllButton = NSButton(title: "全部重连", target: nil, action: nil)
+    private let reconnectButton = NSButton(title: "重连", target: nil, action: nil)
 
+    private var savedContainerScrollY: CGFloat = 0
+    private weak var activeContainerScrollView: NSScrollView?
     private nonisolated(unsafe) var refreshTimer: Timer?
 
     init(
@@ -46,7 +53,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
     }
 
     override func loadView() {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: 100))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: 120))
         container.translatesAutoresizingMaskIntoConstraints = false
 
         rootStack.orientation = .vertical
@@ -109,6 +116,11 @@ final class AppKitMenuBarPopoverController: NSViewController {
     }
 
     func rebuildContent() {
+        if let scroll = activeContainerScrollView {
+            savedContainerScrollY = scroll.contentView.bounds.origin.y
+        }
+        activeContainerScrollView = nil
+
         let pinnedServer = store.explicitlyPinnedServer
         if let pinned = pinnedServer {
             onlineCountLabel.stringValue = pinned.connectionState.shortBadgeLabel
@@ -118,7 +130,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
             onlineCountLabel.textColor = .secondaryLabelColor
         }
         demoBadge.isHidden = !store.settings.demoModeEnabled
-        reconnectAllButton.isEnabled = pinnedServer != nil || !store.servers.isEmpty
+        reconnectButton.isEnabled = pinnedServer != nil || !store.servers.isEmpty
 
         for view in bodyContainer.arrangedSubviews {
             bodyContainer.removeArrangedSubview(view)
@@ -145,9 +157,14 @@ final class AppKitMenuBarPopoverController: NSViewController {
         }
 
         view.layoutSubtreeIfNeeded()
+        if let scroll = activeContainerScrollView, savedContainerScrollY > 0 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: savedContainerScrollY))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+
         let fitting = view.fittingSize
-        let targetSize = NSSize(width: popoverWidth, height: max(120, min(520, fitting.height)))
-        if abs(preferredContentSize.height - targetSize.height) > 1 || preferredContentSize.width != targetSize.width {
+        let targetSize = NSSize(width: popoverWidth, height: max(120, min(640, fitting.height)))
+        if abs(preferredContentSize.height - targetSize.height) > 2 || preferredContentSize.width != targetSize.width {
             preferredContentSize = targetSize
         }
     }
@@ -173,6 +190,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
 
         onlineCountLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         onlineCountLabel.textColor = .secondaryLabelColor
+        onlineCountLabel.alignment = .right
         onlineCountLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView(views: [iconView, titleLabel, demoBadge, NSView(), onlineCountLabel])
@@ -197,15 +215,15 @@ final class AppKitMenuBarPopoverController: NSViewController {
         footer.translatesAutoresizingMaskIntoConstraints = false
 
         let openBtn = makeToolbarButton(title: "打开主窗口", symbol: "macwindow", action: #selector(handleOpenMainWindow))
-        reconnectAllButton.title = "重连"
-        reconnectAllButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
+        reconnectButton.title = "重连"
+        reconnectButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .medium))
-        reconnectAllButton.imagePosition = .imageLeading
-        reconnectAllButton.bezelStyle = .rounded
-        reconnectAllButton.controlSize = .small
-        reconnectAllButton.font = .systemFont(ofSize: 11, weight: .medium)
-        reconnectAllButton.target = self
-        reconnectAllButton.action = #selector(handleReconnectPinnedOrAll)
+        reconnectButton.imagePosition = .imageLeading
+        reconnectButton.bezelStyle = .rounded
+        reconnectButton.controlSize = .small
+        reconnectButton.font = .systemFont(ofSize: 11, weight: .medium)
+        reconnectButton.target = self
+        reconnectButton.action = #selector(handleReconnectPinnedOrAll)
 
         let settingsBtn = NSButton(title: "设置…", target: self, action: #selector(handleOpenSettings))
         settingsBtn.isBordered = false
@@ -217,7 +235,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         quitBtn.font = .systemFont(ofSize: 11)
         quitBtn.contentTintColor = .secondaryLabelColor
 
-        let stack = NSStackView(views: [openBtn, reconnectAllButton, NSView(), settingsBtn, quitBtn])
+        let stack = NSStackView(views: [openBtn, reconnectButton, NSView(), settingsBtn, quitBtn])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 6
@@ -245,7 +263,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         return btn
     }
 
-    // MARK: - Empty & Hint Views
+    // MARK: - Empty & Unpinned Views
 
     private func makeEmptyStateView() -> NSView {
         let wrapper = NSView()
@@ -321,14 +339,14 @@ final class AppKitMenuBarPopoverController: NSViewController {
         return wrapper
     }
 
-    // MARK: - Pinned Server Spotlight Card
+    // MARK: - Vertical Zero-Jitter Pinned Server Card
 
     private func makePinnedSpotlightCard(for server: ServerRuntimeState) -> NSView {
         let card = AppKitHoverCardView(
-            normalFill: NSColor.controlAccentColor.withAlphaComponent(0.07),
-            hoverFill: NSColor.controlAccentColor.withAlphaComponent(0.11),
-            normalBorder: NSColor.controlAccentColor.withAlphaComponent(0.25),
-            hoverBorder: NSColor.controlAccentColor.withAlphaComponent(0.45),
+            normalFill: NSColor.controlAccentColor.withAlphaComponent(0.06),
+            hoverFill: NSColor.controlAccentColor.withAlphaComponent(0.09),
+            normalBorder: NSColor.controlAccentColor.withAlphaComponent(0.22),
+            hoverBorder: NSColor.controlAccentColor.withAlphaComponent(0.40),
             cornerRadius: 10,
             onClick: { [weak self] in
                 self?.onOpenMainWindow(server.id)
@@ -339,7 +357,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let contentStack = NSStackView()
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 8
+        contentStack.spacing = 7
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(contentStack)
 
@@ -350,47 +368,45 @@ final class AppKitMenuBarPopoverController: NSViewController {
             contentStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
         ])
 
-        // 1. Header row
+        // 1. Server Identity Header
         let headerRow = makeSpotlightHeader(for: server)
         contentStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
         if let snapshot = server.latestSnapshot {
-            // 2. CPU + Memory 2-column bars
-            let metricsRow = NSStackView()
-            metricsRow.orientation = .horizontal
-            metricsRow.distribution = .fillEqually
-            metricsRow.spacing = 8
-            metricsRow.translatesAutoresizingMaskIntoConstraints = false
-
-            let cpuTile = makeProgressTile(
+            // 2. CPU (full-width vertical card)
+            let cpuCard = makeFullWidthUsageCard(
                 title: "CPU",
                 percent: snapshot.cpu.totalPercent,
-                detail: "Load \(MetricFormatters.formatFixed(snapshot.cpu.load1, decimals: 2)) / \(MetricFormatters.formatFixed(snapshot.cpu.load5, decimals: 2))",
+                detailLabel: "平均负载",
+                detailValue: "\(MetricFormatters.formatFixed(snapshot.cpu.load1, decimals: 2)) / \(MetricFormatters.formatFixed(snapshot.cpu.load5, decimals: 2)) / \(MetricFormatters.formatFixed(snapshot.cpu.load15, decimals: 2))",
                 tint: usageColor(snapshot.cpu.totalPercent)
             )
-            let memTile = makeProgressTile(
+            contentStack.addArrangedSubview(cpuCard)
+            cpuCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+
+            // 3. Memory (full-width vertical card)
+            let memCard = makeFullWidthUsageCard(
                 title: "内存",
                 percent: snapshot.memory.usedPercent,
-                detail: "\(formatBytes(snapshot.memory.usedBytes)) / \(formatBytes(snapshot.memory.totalBytes))",
+                detailLabel: "已用 / 总计",
+                detailValue: "\(formatBytes(snapshot.memory.usedBytes)) / \(formatBytes(snapshot.memory.totalBytes))",
                 tint: usageColor(snapshot.memory.usedPercent)
             )
-            metricsRow.addArrangedSubview(cpuTile)
-            metricsRow.addArrangedSubview(memTile)
-            contentStack.addArrangedSubview(metricsRow)
-            metricsRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            contentStack.addArrangedSubview(memCard)
+            memCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
-            // 3. Network speed + traffic strip
-            let netTile = makeSpotlightNetworkTile(snapshot: snapshot)
-            contentStack.addArrangedSubview(netTile)
-            netTile.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            // 4. Network & Traffic (vertical right-aligned key-value rows)
+            let netCard = makeVerticalNetworkCard(snapshot: snapshot)
+            contentStack.addArrangedSubview(netCard)
+            netCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
-            // 4. Disk + I/O + Threads strip
-            let diskStrip = makeSpotlightDiskStrip(snapshot: snapshot)
-            contentStack.addArrangedSubview(diskStrip)
-            diskStrip.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            // 5. Disk & System (vertical right-aligned key-value rows)
+            let diskCard = makeVerticalDiskSystemCard(snapshot: snapshot)
+            contentStack.addArrangedSubview(diskCard)
+            diskCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
-            // 5. Containers section (only when runtime detected)
+            // 6. Containers (vertical fixed-column mini list)
             if snapshot.containers.hasRuntime {
                 let containerBox = makeSpotlightContainerSection(snapshot.containers)
                 contentStack.addArrangedSubview(containerBox)
@@ -416,39 +432,17 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let dot = AppKitStatusDot(color: connectionColor(server.connectionState), size: 7)
 
         let nameLabel = NSTextField(labelWithString: server.config.name)
-        nameLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        nameLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        nameLabel.textColor = .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
-
-        let titleTop = NSStackView(views: [nameLabel])
-        titleTop.orientation = .horizontal
-        titleTop.spacing = 5
-        if let info = server.staticInfo {
-            let coreLabel = NSTextField(labelWithString: info.coreSummary)
-            coreLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            coreLabel.textColor = .secondaryLabelColor
-            titleTop.addArrangedSubview(coreLabel)
-        }
-
-        var subtitleText = server.config.displayAddress
-        if let snapshot = server.latestSnapshot {
-            subtitleText += " · 运行 \(formatUptime(snapshot.uptimeSeconds))"
-        }
-        let subtitleLabel = NSTextField(labelWithString: subtitleText)
-        subtitleLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        subtitleLabel.textColor = .secondaryLabelColor
-        subtitleLabel.lineBreakMode = .byTruncatingMiddle
-
-        let titleCol = NSStackView(views: [titleTop, subtitleLabel])
-        titleCol.orientation = .vertical
-        titleCol.alignment = .leading
-        titleCol.spacing = 1
 
         var trailingViews: [NSView] = []
         if server.connectionState.isConnected, let latency = server.latestSnapshot?.latencyMs {
             let pill = AppKitPillLabel(
                 text: formatLatency(latency),
                 textColor: .secondaryLabelColor,
-                fillColor: NSColor.labelColor.withAlphaComponent(0.06)
+                fillColor: NSColor.labelColor.withAlphaComponent(0.06),
+                fixedWidth: 54
             )
             trailingViews.append(pill)
         } else if !server.connectionState.isConnected {
@@ -463,27 +457,52 @@ final class AppKitMenuBarPopoverController: NSViewController {
         }
         trailingViews.append(unpinBtn)
 
-        let row = NSStackView(views: [pinIcon, dot, titleCol, NSView()] + trailingViews)
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 6
-        row.translatesAutoresizingMaskIntoConstraints = false
-        return row
+        let topRow = NSStackView(views: [pinIcon, dot, nameLabel, NSView()] + trailingViews)
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.spacing = 6
+
+        var metaParts = [server.config.displayAddress]
+        if let info = server.staticInfo {
+            metaParts.append(info.coreSummary)
+        }
+        if let snapshot = server.latestSnapshot {
+            metaParts.append("运行 \(formatUptime(snapshot.uptimeSeconds))")
+        }
+        let metaLabel = NSTextField(labelWithString: metaParts.joined(separator: " · "))
+        metaLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        metaLabel.textColor = .secondaryLabelColor
+        metaLabel.lineBreakMode = .byTruncatingTail
+
+        let wrapper = NSStackView(views: [topRow, metaLabel])
+        wrapper.orientation = .vertical
+        wrapper.alignment = .leading
+        wrapper.spacing = 3
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        topRow.widthAnchor.constraint(equalTo: wrapper.widthAnchor).isActive = true
+        return wrapper
     }
 
-    private func makeProgressTile(title: String, percent: Double, detail: String, tint: NSColor) -> NSView {
+    private func makeFullWidthUsageCard(
+        title: String,
+        percent: Double,
+        detailLabel: String,
+        detailValue: String,
+        tint: NSColor
+    ) -> NSView {
         let box = AppKitSurfaceView(fillColor: NSColor.labelColor.withAlphaComponent(0.035), cornerRadius: 7)
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 10)
-        titleLabel.textColor = .secondaryLabelColor
+        let titleLbl = NSTextField(labelWithString: title)
+        titleLbl.font = .systemFont(ofSize: 11, weight: .medium)
+        titleLbl.textColor = .secondaryLabelColor
 
-        let pctLabel = NSTextField(labelWithString: formatPercent(percent, decimals: 1))
-        pctLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
-        pctLabel.textColor = tint
+        let pctLbl = NSTextField(labelWithString: formatPercent(percent, decimals: 1))
+        pctLbl.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        pctLbl.textColor = tint
+        pctLbl.alignment = .right
 
-        let topRow = NSStackView(views: [titleLabel, NSView(), pctLabel])
+        let topRow = NSStackView(views: [titleLbl, NSView(), pctLbl])
         topRow.orientation = .horizontal
         topRow.alignment = .firstBaseline
 
@@ -491,30 +510,28 @@ final class AppKitMenuBarPopoverController: NSViewController {
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.heightAnchor.constraint(equalToConstant: 5).isActive = true
 
-        let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.lineBreakMode = .byTruncatingTail
+        let detailRow = makeKeyValueRow(label: detailLabel, value: detailValue, valueColor: .secondaryLabelColor)
 
-        let stack = NSStackView(views: [topRow, bar, detailLabel])
+        let stack = NSStackView(views: [topRow, bar, detailRow])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 4
+        stack.spacing = 4.5
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         box.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
-            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
-            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),
+            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7),
             topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            bar.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            bar.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            detailRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         return box
     }
 
-    private func makeSpotlightNetworkTile(snapshot: MetricSnapshot) -> NSView {
+    private func makeVerticalNetworkCard(snapshot: MetricSnapshot) -> NSView {
         let includeVirtual = store.settings.showVirtualNetworkInterfaces
         let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: includeVirtual)
         let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: includeVirtual)
@@ -524,108 +541,110 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let box = AppKitSurfaceView(fillColor: NSColor.labelColor.withAlphaComponent(0.035), cornerRadius: 7)
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftTitle = NSTextField(labelWithString: "实时网速")
-        leftTitle.font = .systemFont(ofSize: 9.5)
-        leftTitle.textColor = .secondaryLabelColor
-
-        let speedAttr = NSMutableAttributedString()
-        let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        speedAttr.append(NSAttributedString(string: "↓\(formatSpeed(rx, unit: store.settings.speedUnit))  ", attributes: [.font: speedFont, .foregroundColor: NSColor.systemBlue]))
-        speedAttr.append(NSAttributedString(string: "↑\(formatSpeed(tx, unit: store.settings.speedUnit))", attributes: [.font: speedFont, .foregroundColor: NSColor.systemGreen]))
-        let speedLabel = NSTextField(labelWithAttributedString: speedAttr)
-        speedLabel.lineBreakMode = .byTruncatingTail
-
-        let leftCol = NSStackView(views: [leftTitle, speedLabel])
-        leftCol.orientation = .vertical
-        leftCol.alignment = .leading
-        leftCol.spacing = 2
+        let sectionTitle = makeSectionMiniTitle(symbol: "network", text: "网络与流量")
+        let rxRow = makeKeyValueRow(
+            dotColor: .systemBlue,
+            label: "实时下载",
+            value: "↓ \(formatSpeed(rx, unit: store.settings.speedUnit))",
+            valueColor: .systemBlue,
+            valueWeight: .semibold
+        )
+        let txRow = makeKeyValueRow(
+            dotColor: .systemGreen,
+            label: "实时上传",
+            value: "↑ \(formatSpeed(tx, unit: store.settings.speedUnit))",
+            valueColor: .systemGreen,
+            valueWeight: .semibold
+        )
 
         let divider = NSBox()
         divider.boxType = .separator
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        divider.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        divider.alphaValue = 0.5
 
-        let rightTitle = NSTextField(labelWithString: snapshot.network.vnstat != nil ? "今日流量 (vnstat)" : "开机累计流量")
-        rightTitle.font = .systemFont(ofSize: 9.5)
-        rightTitle.textColor = .secondaryLabelColor
+        let trafficRxLabel = snapshot.network.vnstat != nil ? "今日下载 (vnstat)" : "开机累计下载"
+        let trafficTxLabel = snapshot.network.vnstat != nil ? "今日上传 (vnstat)" : "开机累计上传"
+        let totalRxBytes = snapshot.network.vnstat?.todayRxBytes ?? bootRx
+        let totalTxBytes = snapshot.network.vnstat?.todayTxBytes ?? bootTx
 
-        let trafficText: String
-        if let vn = snapshot.network.vnstat {
-            trafficText = "↓\(formatBytes(vn.todayRxBytes)) ↑\(formatBytes(vn.todayTxBytes))"
-        } else {
-            trafficText = "↓\(formatBytes(bootRx)) ↑\(formatBytes(bootTx))"
-        }
-        let trafficLabel = NSTextField(labelWithString: trafficText)
-        trafficLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        trafficLabel.textColor = .labelColor
-        trafficLabel.lineBreakMode = .byTruncatingTail
+        let totalRxRow = makeKeyValueRow(label: trafficRxLabel, value: formatBytes(totalRxBytes), valueColor: .labelColor)
+        let totalTxRow = makeKeyValueRow(label: trafficTxLabel, value: formatBytes(totalTxBytes), valueColor: .labelColor)
 
-        let rightCol = NSStackView(views: [rightTitle, trafficLabel])
-        rightCol.orientation = .vertical
-        rightCol.alignment = .leading
-        rightCol.spacing = 2
+        let stack = NSStackView(views: [sectionTitle, rxRow, txRow, divider, totalRxRow, totalTxRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let row = NSStackView(views: [leftCol, divider, rightCol])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        box.addSubview(row)
+        box.addSubview(stack)
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
-            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
-            row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),
-            leftCol.widthAnchor.constraint(equalTo: rightCol.widthAnchor)
+            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7),
+            rxRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            txRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            totalRxRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            totalTxRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         return box
     }
 
-    private func makeSpotlightDiskStrip(snapshot: MetricSnapshot) -> NSView {
+    private func makeVerticalDiskSystemCard(snapshot: MetricSnapshot) -> NSView {
         let realMounts = snapshot.filteredDiskMounts(showAll: false)
         let primaryDisk = realMounts.first(where: { $0.mountPoint == "/" })
             ?? realMounts.max(by: { $0.usedPercent < $1.usedPercent })
 
-        var views: [NSView] = []
+        let box = AppKitSurfaceView(fillColor: NSColor.labelColor.withAlphaComponent(0.035), cornerRadius: 7)
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        let sectionTitle = makeSectionMiniTitle(symbol: "internaldrive", text: "磁盘与系统")
+        var rows: [NSView] = [sectionTitle]
+
         if let disk = primaryDisk {
-            let diskIcon = NSImageView()
-            diskIcon.image = NSImage(systemSymbolName: "internaldrive", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 9.5, weight: .regular))
-            diskIcon.contentTintColor = .secondaryLabelColor
-
-            let diskLabel = NSTextField(labelWithString: "\(disk.mountPoint) \(formatPercent(disk.usedPercent, decimals: 0))")
-            diskLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-            diskLabel.textColor = .labelColor
-            diskLabel.toolTip = "\(disk.mountPoint): \(formatBytes(disk.usedBytes)) / \(formatBytes(disk.totalBytes))"
-
-            let diskGroup = NSStackView(views: [diskIcon, diskLabel])
-            diskGroup.orientation = .horizontal
-            diskGroup.spacing = 3
-            views.append(diskGroup)
+            let diskRow = makeKeyValueRow(
+                label: "磁盘 (\(disk.mountPoint))",
+                value: "\(formatBytes(disk.usedBytes)) / \(formatBytes(disk.totalBytes)) (\(formatPercent(disk.usedPercent, decimals: 0)))",
+                valueColor: .labelColor,
+                valueWeight: .medium
+            )
+            rows.append(diskRow)
         }
 
-        let ioLabel = NSTextField(
-            labelWithString: "I/O 读\(formatSpeed(snapshot.diskIO.readBytesPerSec, unit: .bytesPerSec)) 写\(formatSpeed(snapshot.diskIO.writeBytesPerSec, unit: .bytesPerSec))"
+        let readRow = makeKeyValueRow(
+            label: "磁盘读取",
+            value: formatSpeed(snapshot.diskIO.readBytesPerSec, unit: .bytesPerSec),
+            valueColor: .secondaryLabelColor
         )
-        ioLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        ioLabel.textColor = .secondaryLabelColor
-        ioLabel.lineBreakMode = .byTruncatingTail
-        views.append(ioLabel)
+        let writeRow = makeKeyValueRow(
+            label: "磁盘写入",
+            value: formatSpeed(snapshot.diskIO.writeBytesPerSec, unit: .bytesPerSec),
+            valueColor: .secondaryLabelColor
+        )
+        let procRow = makeKeyValueRow(
+            label: "进程 / 线程",
+            value: "\(formatCount(snapshot.processSummary.totalProcesses)) / \(formatCount(snapshot.processSummary.totalThreads))",
+            valueColor: .secondaryLabelColor
+        )
+        rows.append(contentsOf: [readRow, writeRow, procRow])
 
-        views.append(NSView())
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let threadLabel = NSTextField(labelWithString: "线程 \(formatCount(snapshot.processSummary.totalThreads))")
-        threadLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        threadLabel.textColor = .secondaryLabelColor
-        views.append(threadLabel)
-
-        let strip = NSStackView(views: views)
-        strip.orientation = .horizontal
-        strip.alignment = .centerY
-        strip.spacing = 8
-        strip.translatesAutoresizingMaskIntoConstraints = false
-        return strip
+        box.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7)
+        ])
+        for row in rows where row !== sectionTitle {
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return box
     }
 
     private func makeSpotlightContainerSection(_ summary: ContainerSummary) -> NSView {
@@ -633,16 +652,9 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let box = AppKitSurfaceView(fillColor: NSColor.labelColor.withAlphaComponent(0.035), cornerRadius: 7)
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .regular))
-        icon.contentTintColor = .secondaryLabelColor
+        let titleGroup = makeSectionMiniTitle(symbol: "shippingbox", text: "容器（\(runtimeName)）")
+        var headerViews: [NSView] = [titleGroup, NSView()]
 
-        let title = NSTextField(labelWithString: "容器（\(runtimeName)）")
-        title.font = .systemFont(ofSize: 10, weight: .semibold)
-        title.textColor = .secondaryLabelColor
-
-        var headerViews: [NSView] = [icon, title, NSView()]
         switch summary.availability {
         case .ok:
             if summary.abnormalCount > 0 {
@@ -677,7 +689,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         let headerRow = NSStackView(views: headerViews)
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
-        headerRow.spacing = 5
+        headerRow.spacing = 6
 
         let mainStack = NSStackView(views: [headerRow])
         mainStack.orientation = .vertical
@@ -688,7 +700,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         if summary.availability == .ok {
             if summary.containers.isEmpty {
                 let empty = NSTextField(labelWithString: "暂无容器")
-                empty.font = .systemFont(ofSize: 10)
+                empty.font = .systemFont(ofSize: 10.5)
                 empty.textColor = .tertiaryLabelColor
                 mainStack.addArrangedSubview(empty)
             } else {
@@ -705,7 +717,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
                 let listStack = NSStackView()
                 listStack.orientation = .vertical
                 listStack.alignment = .leading
-                listStack.spacing = 3
+                listStack.spacing = 3.5
                 listStack.translatesAutoresizingMaskIntoConstraints = false
 
                 for container in sorted {
@@ -714,8 +726,8 @@ final class AppKitMenuBarPopoverController: NSViewController {
                     row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
                 }
 
-                let scrollHeight = min(96, CGFloat(sorted.count) * 18 + 2)
-                if sorted.count > 5 {
+                let maxVisibleRows = 5
+                if sorted.count > maxVisibleRows {
                     let scroll = NSScrollView()
                     scroll.drawsBackground = false
                     scroll.hasVerticalScroller = true
@@ -734,8 +746,9 @@ final class AppKitMenuBarPopoverController: NSViewController {
                         listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
                         listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor),
                         docView.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-                        scroll.heightAnchor.constraint(equalToConstant: scrollHeight)
+                        scroll.heightAnchor.constraint(equalToConstant: 100)
                     ])
+                    activeContainerScrollView = scroll
                     mainStack.addArrangedSubview(scroll)
                     scroll.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true
                 } else {
@@ -747,10 +760,10 @@ final class AppKitMenuBarPopoverController: NSViewController {
 
         box.addSubview(mainStack)
         NSLayoutConstraint.activate([
-            mainStack.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
-            mainStack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
-            mainStack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
-            mainStack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),
+            mainStack.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            mainStack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            mainStack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            mainStack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7),
             headerRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
         return box
@@ -763,31 +776,100 @@ final class AppKitMenuBarPopoverController: NSViewController {
         name.font = .systemFont(ofSize: 10.5, weight: .medium)
         name.textColor = .labelColor
         name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let trailingText: String
-        let trailingColor: NSColor
+        // Fixed-width right-aligned trailing columns so numbers never shift horizontally!
+        let cpuLabel = NSTextField(labelWithString: "")
+        cpuLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        cpuLabel.alignment = .right
+        cpuLabel.translatesAutoresizingMaskIntoConstraints = false
+        cpuLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
+
+        let memLabel = NSTextField(labelWithString: "")
+        memLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        memLabel.alignment = .right
+        memLabel.translatesAutoresizingMaskIntoConstraints = false
+        memLabel.widthAnchor.constraint(equalToConstant: 58).isActive = true
+
         if container.state.isRunning {
-            if let cpu = container.cpuPercent, let mem = container.memoryUsedBytes {
-                trailingText = "\(formatPercent(cpu, decimals: 1)) · \(formatBytes(mem))"
-                trailingColor = .secondaryLabelColor
+            if let cpu = container.cpuPercent {
+                cpuLabel.stringValue = formatPercent(cpu, decimals: 1)
+                cpuLabel.textColor = .secondaryLabelColor
             } else {
-                trailingText = "运行中"
-                trailingColor = .systemGreen
+                cpuLabel.stringValue = "--"
+                cpuLabel.textColor = .tertiaryLabelColor
+            }
+            if let mem = container.memoryUsedBytes {
+                memLabel.stringValue = formatBytes(mem)
+                memLabel.textColor = .secondaryLabelColor
+            } else {
+                memLabel.stringValue = "运行中"
+                memLabel.textColor = .systemGreen
             }
         } else {
-            trailingText = container.state.label
-            trailingColor = container.state.isAbnormal ? .systemOrange : .secondaryLabelColor
+            cpuLabel.stringValue = ""
+            memLabel.stringValue = container.state.label
+            memLabel.textColor = container.state.isAbnormal ? .systemOrange : .secondaryLabelColor
         }
 
-        let metric = NSTextField(labelWithString: trailingText)
-        metric.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        metric.textColor = trailingColor
-        metric.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let row = NSStackView(views: [dot, name, NSView(), metric])
+        let row = NSStackView(views: [dot, name, NSView(), cpuLabel, memLabel])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return row
+    }
+
+    // MARK: - Shared Vertical Row Builders
+
+    private func makeSectionMiniTitle(symbol: String, text: String) -> NSView {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .medium))
+        icon.contentTintColor = .secondaryLabelColor
+
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 10, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+
+        let row = NSStackView(views: [icon, label])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 4
+        return row
+    }
+
+    private func makeKeyValueRow(
+        dotColor: NSColor? = nil,
+        label: String,
+        value: String,
+        valueColor: NSColor,
+        valueWeight: NSFont.Weight = .medium
+    ) -> NSView {
+        var views: [NSView] = []
+        if let dotColor {
+            views.append(AppKitStatusDot(color: dotColor, size: 5.5))
+        }
+
+        let keyLabel = NSTextField(labelWithString: label)
+        keyLabel.font = .systemFont(ofSize: 10.5)
+        keyLabel.textColor = .secondaryLabelColor
+        keyLabel.lineBreakMode = .byTruncatingTail
+        views.append(keyLabel)
+
+        views.append(NSView())
+
+        let valLabel = NSTextField(labelWithString: value)
+        valLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: valueWeight)
+        valLabel.textColor = valueColor
+        valLabel.alignment = .right
+        valLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        views.append(valLabel)
+
+        let row = NSStackView(views: views)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 5
         row.translatesAutoresizingMaskIntoConstraints = false
         return row
     }
@@ -905,13 +987,14 @@ private final class AppKitPillLabel: NSView {
     private let fillColor: NSColor
     private let label: NSTextField
 
-    init(text: String, textColor: NSColor, fillColor: NSColor) {
+    init(text: String, textColor: NSColor, fillColor: NSColor, fixedWidth: CGFloat? = nil) {
         self.fillColor = fillColor
         self.label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
         label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         label.textColor = textColor
+        label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -920,6 +1003,10 @@ private final class AppKitPillLabel: NSView {
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6)
         ])
+        if let fixedWidth {
+            translatesAutoresizingMaskIntoConstraints = false
+            widthAnchor.constraint(equalToConstant: fixedWidth).isActive = true
+        }
     }
 
     @available(*, unavailable)
