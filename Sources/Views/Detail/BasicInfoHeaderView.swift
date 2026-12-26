@@ -226,14 +226,14 @@ struct BasicInfoHeaderView: View {
                 .frame(width: 7, height: 7)
 
             Text(runtime.connectionState.statusLabel)
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.pillValue)
                 .monospacedDigit()
 
             if runtime.connectionState.isConnected, let latency = snapshot?.latencyMs {
                 Text("·")
                     .foregroundStyle(.tertiary)
                 Text(formatLatency(latency))
-                    .font(.caption2.weight(.medium))
+                    .font(AppTypography.codeMeta)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
@@ -297,7 +297,7 @@ struct BasicInfoHeaderView: View {
         copyableChip(id: id, copyValue: copyValue, tooltip: tooltip) { isCopied in
             HStack(spacing: 4) {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : icon)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 12))
                     .foregroundStyle(isCopied ? Color.green : Color.secondary.opacity(0.65))
                 if let label {
                     Text(label)

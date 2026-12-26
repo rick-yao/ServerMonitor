@@ -159,7 +159,7 @@ struct GPUModuleView: View {
                             Text(engine.name)
                                 .font(AppTypography.fieldLabel)
                                 .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .leading)
+                                .frame(width: 88, alignment: .leading)
                                 .lineLimit(1)
 
                             progressBar(
@@ -170,7 +170,7 @@ struct GPUModuleView: View {
                             Text(formatPercent(engine.utilizationPercent))
                                 .font(AppTypography.codeMeta)
                                 .foregroundStyle(.primary)
-                                .frame(width: 48, alignment: .trailing)
+                                .frame(width: 56, alignment: .trailing)
                                 .monospacedDigit()
                         }
                     }
@@ -251,7 +251,7 @@ struct GPUModuleView: View {
                     xDomain: xDomain,
                     fixedYMax: 100,
                     timeRange: timeRange,
-                    yLabelWidth: 28,
+                    yLabelWidth: 34,
                     yLabel: { "\(Int($0))%" },
                     series: [
                         LightweightChartSeries(
@@ -264,11 +264,11 @@ struct GPUModuleView: View {
                 ) { point in
                     HStack(spacing: 6) {
                         Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                         Text("GPU \(formatPercent(point.gpuUtilPercent ?? 0))")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.teal)
                             .monospacedDigit()
                     }

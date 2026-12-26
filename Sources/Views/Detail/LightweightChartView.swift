@@ -204,7 +204,7 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
                 ForEach(Array(ticksY.enumerated()), id: \.offset) { _, tick in
                     let y = yPosition(for: tick, yMax: yMax, in: plotRect)
                     Text(yLabel(tick))
-                        .font(.system(size: 9))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .lineLimit(1)
@@ -217,7 +217,7 @@ struct LightweightTimeSeriesChart<HoverContent: View>: View {
                 HStack(spacing: 0) {
                     ForEach(Array(ticksX.enumerated()), id: \.offset) { index, tick in
                         Text(DetailDashboardHelpers.formatChartTime(tick, range: timeRange))
-                            .font(.system(size: 9))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .lineLimit(1)

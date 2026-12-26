@@ -96,10 +96,10 @@ struct ProcessThreadModuleView: View {
                 .fill(color)
                 .frame(width: 5, height: 5)
             Text(label)
-                .font(.caption2)
+                .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.pillValue)
                 .monospacedDigit()
         }
         .padding(.horizontal, 6)
@@ -137,7 +137,7 @@ struct ProcessThreadModuleView: View {
     private var tableHeaderRow: some View {
         HStack(spacing: 8) {
             sortableHeaderButton(.pid, label: "PID", alignment: .leading)
-                .frame(width: 56, alignment: .leading)
+                .frame(width: 62, alignment: .leading)
 
             sortableHeaderButton(.command, label: "进程名", alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -146,16 +146,16 @@ struct ProcessThreadModuleView: View {
                 .font(AppTypography.tableHeader)
                 .tracking(0.3)
                 .foregroundStyle(.secondary)
-                .frame(width: 68, alignment: .leading)
+                .frame(width: 76, alignment: .leading)
 
             sortableHeaderButton(.threads, label: "线程", alignment: .trailing)
-                .frame(width: 48, alignment: .trailing)
+                .frame(width: 54, alignment: .trailing)
 
             sortableHeaderButton(.cpu, label: "CPU%", alignment: .trailing)
-                .frame(width: 60, alignment: .trailing)
+                .frame(width: 68, alignment: .trailing)
 
             sortableHeaderButton(.memory, label: "内存%", alignment: .trailing)
-                .frame(width: 56, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
         }
     }
 
@@ -200,7 +200,7 @@ struct ProcessThreadModuleView: View {
                 .font(AppTypography.codeMeta)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .frame(width: 56, alignment: .leading)
+                .frame(width: 62, alignment: .leading)
 
             Text(proc.command)
                 .font(AppTypography.rowPrimary)
@@ -215,25 +215,25 @@ struct ProcessThreadModuleView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(width: 68, alignment: .leading)
+                .frame(width: 76, alignment: .leading)
 
             Text(formatCount(proc.threadCount))
                 .font(AppTypography.metricValue)
                 .foregroundStyle(proc.threadCount >= 50 ? Color.purple : Color.primary)
                 .monospacedDigit()
-                .frame(width: 48, alignment: .trailing)
+                .frame(width: 54, alignment: .trailing)
 
             Text(formatPercent(proc.cpuPercent))
                 .font(proc.cpuPercent >= 20 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                 .foregroundStyle(cpuValueColor(proc.cpuPercent))
                 .monospacedDigit()
-                .frame(width: 60, alignment: .trailing)
+                .frame(width: 68, alignment: .trailing)
 
             Text(formatPercent(proc.memoryPercent))
                 .font(proc.memoryPercent >= 15 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                 .foregroundStyle(memoryValueColor(proc.memoryPercent))
                 .monospacedDigit()
-                .frame(width: 56, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4.5)

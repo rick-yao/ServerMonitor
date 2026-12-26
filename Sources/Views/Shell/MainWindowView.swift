@@ -155,6 +155,12 @@ struct MainWindowView<DetailContent: View>: View {
             Section {
                 overviewRow
                     .tag(SidebarSelection.overview)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            store.selectSidebarItem(.overview)
+                        }
+                    )
             }
 
             if filteredGroupedServers.isEmpty && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -179,6 +185,12 @@ struct MainWindowView<DetailContent: View>: View {
                                 isPinned: store.isServerPinned(server.id)
                             )
                                 .tag(SidebarSelection.server(server.id))
+                                .contentShape(Rectangle())
+                                .simultaneousGesture(
+                                    TapGesture().onEnded {
+                                        store.selectSidebarItem(.server(server.id))
+                                    }
+                                )
                                 .contextMenu {
                                     serverContextMenu(for: server)
                                 }
@@ -209,16 +221,17 @@ struct MainWindowView<DetailContent: View>: View {
             Image(systemName: "square.grid.2x2")
                 .foregroundStyle(.tint)
             Text("全部概览")
-                .font(.body.weight(.medium))
+                .font(.system(size: 14.5, weight: .medium))
             Spacer()
             Text("\(store.onlineCount)/\(store.servers.count)")
-                .font(.caption.weight(.medium).monospacedDigit())
+                .font(AppTypography.pillValue)
                 .foregroundStyle(store.onlineCount > 0 ? .primary : .secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(.quaternary.opacity(0.8), in: Capsule())
         }
         .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func groupExpandedBinding(for group: String) -> Binding<Bool> {
@@ -406,24 +419,25 @@ private struct SidebarServerRow: View {
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 4) {
                     Text(server.config.name)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if isPinned {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                     }
                 }
 
                 Text(compactSummary)
-                    .font(AppTypography.pillValue.weight(.regular))
+                    .font(AppTypography.codeMeta.weight(.regular))
                     .foregroundStyle(summaryColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
         }
         .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var compactSummary: String {

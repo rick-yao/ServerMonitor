@@ -158,7 +158,7 @@ struct NetworkModuleView: View {
                     xDomain: xDomain,
                     fixedYMax: nil,
                     timeRange: timeRange,
-                    yLabelWidth: 46,
+                    yLabelWidth: 54,
                     yLabel: { formatSpeed($0, unit: speedUnit) },
                     series: [
                         LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.20, value: \.netRxBytesPerSec),
@@ -167,15 +167,15 @@ struct NetworkModuleView: View {
                 ) { point in
                     HStack(spacing: 6) {
                         Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                         Text("↓ \(formatSpeed(point.netRxBytesPerSec, unit: speedUnit))")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.blue)
                             .monospacedDigit()
                         Text("↑ \(formatSpeed(point.netTxBytesPerSec, unit: speedUnit))")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                             .monospacedDigit()
                     }
@@ -218,15 +218,15 @@ struct NetworkModuleView: View {
     private func vnstatStrip(_ vnstat: VnstatSummary) -> some View {
         HStack(spacing: 8) {
             Text("vnstat")
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(AppTypography.microBadge.weight(.semibold))
                 .foregroundStyle(.secondary)
             Text("今日 ↓\(formatBytes(vnstat.todayRxBytes)) ↑\(formatBytes(vnstat.todayTxBytes))")
-                .font(.caption2)
+                .font(AppTypography.codeMeta)
                 .monospacedDigit()
                 .lineLimit(1)
             Spacer(minLength: 2)
             Text("本月 ↓\(formatBytes(vnstat.monthRxBytes)) ↑\(formatBytes(vnstat.monthTxBytes))")
-                .font(.caption2)
+                .font(AppTypography.codeMeta)
                 .monospacedDigit()
                 .lineLimit(1)
         }
@@ -251,7 +251,7 @@ struct NetworkModuleView: View {
                                     .lineLimit(1)
                                 if iface.isVirtual {
                                     Text("虚")
-                                        .font(.system(size: 9, weight: .medium))
+                                        .font(.system(size: 10.5, weight: .medium))
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 3.5)
                                         .background(Color.primary.opacity(0.07), in: Capsule())

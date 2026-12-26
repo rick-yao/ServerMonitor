@@ -86,7 +86,7 @@ struct MemoryModuleView: View {
                 // Inline compact Swap bar
                 HStack(spacing: 8) {
                     Text("Swap")
-                        .font(.caption2.weight(.medium))
+                        .font(AppTypography.fieldLabel.weight(.medium))
                         .foregroundStyle(.secondary)
 
                     if memory.hasSwap {
@@ -101,17 +101,17 @@ struct MemoryModuleView: View {
                             }
                         }
                         .clipShape(Capsule())
-                        .frame(height: 5)
+                        .frame(height: 5.5)
 
                         Text("\(formatBytes(memory.swapUsedBytes)) / \(formatBytes(memory.swapTotalBytes))")
-                            .font(.caption2)
+                            .font(AppTypography.codeMeta)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .lineLimit(1)
                     } else {
                         Spacer()
                         Text("未启用")
-                            .font(.caption2)
+                            .font(AppTypography.fieldLabel)
                             .foregroundStyle(.tertiary)
                     }
                 }
@@ -183,7 +183,7 @@ struct MemoryModuleView: View {
                     xDomain: xDomain,
                     fixedYMax: 100,
                     timeRange: timeRange,
-                    yLabelWidth: 28,
+                    yLabelWidth: 34,
                     yLabel: { "\(Int($0))%" },
                     series: [
                         LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.20, value: \.memUsedPercent),
@@ -192,15 +192,15 @@ struct MemoryModuleView: View {
                 ) { point in
                     HStack(spacing: 6) {
                         Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                         Text("内存 \(formatPercent(point.memUsedPercent))")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.blue)
                             .monospacedDigit()
                         Text("Swap \(formatPercent(point.swapUsedPercent))")
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.orange)
                             .monospacedDigit()
                     }

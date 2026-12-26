@@ -31,6 +31,7 @@ struct LiquidGlassCanvasBackground: View {
             )
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
@@ -85,12 +86,17 @@ extension View {
                 }
                 return glass
             }()
-            self.glassEffect(baseGlass, in: shape)
+            self.background {
+                Color.clear
+                    .glassEffect(baseGlass, in: shape)
+                    .allowsHitTesting(false)
+            }
         } else {
             self
                 .background(.regularMaterial.opacity(fallbackOpacity), in: shape)
                 .overlay(
                     shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
         }
         #else
@@ -98,6 +104,7 @@ extension View {
             .background(.regularMaterial.opacity(fallbackOpacity), in: shape)
             .overlay(
                 shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.75)
+                    .allowsHitTesting(false)
             )
         #endif
     }

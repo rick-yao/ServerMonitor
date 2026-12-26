@@ -184,10 +184,10 @@ struct ContainerModuleView: View {
                 .fill(color)
                 .frame(width: 5, height: 5)
             Text(label)
-                .font(.caption2)
+                .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.caption2.weight(.semibold))
+                .font(AppTypography.pillValue)
                 .monospacedDigit()
         }
         .padding(.horizontal, 6)
@@ -309,10 +309,10 @@ struct ContainerModuleView: View {
                 .frame(width: 120, alignment: .leading)
 
             sortableHeaderButton(.cpu, label: "CPU%", alignment: .trailing)
-                .frame(width: 58, alignment: .trailing)
+                .frame(width: 66, alignment: .trailing)
 
             sortableHeaderButton(.memory, label: "内存", alignment: .trailing)
-                .frame(width: 82, alignment: .trailing)
+                .frame(width: 94, alignment: .trailing)
         }
     }
 
@@ -410,12 +410,12 @@ struct ContainerModuleView: View {
                     .font(cpu >= 30 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                     .foregroundStyle(cpuValueColor(cpu))
                     .monospacedDigit()
-                    .frame(width: 58, alignment: .trailing)
+                    .frame(width: 66, alignment: .trailing)
             } else {
                 Text("--")
                     .font(AppTypography.metricValue)
                     .foregroundStyle(.tertiary)
-                    .frame(width: 58, alignment: .trailing)
+                    .frame(width: 66, alignment: .trailing)
             }
 
             if let memBytes = container.memoryUsedBytes {
@@ -423,13 +423,13 @@ struct ContainerModuleView: View {
                     .font((container.memoryPercent ?? 0) >= 20 ? AppTypography.metricValueStrong : AppTypography.metricValue)
                     .foregroundStyle(memoryValueColor(container.memoryPercent ?? 0))
                     .monospacedDigit()
-                    .frame(width: 82, alignment: .trailing)
+                    .frame(width: 94, alignment: .trailing)
                     .help(memoryTooltip(for: container))
             } else {
                 Text("--")
                     .font(AppTypography.metricValue)
                     .foregroundStyle(.tertiary)
-                    .frame(width: 82, alignment: .trailing)
+                    .frame(width: 94, alignment: .trailing)
             }
         }
         .padding(.horizontal, 8)

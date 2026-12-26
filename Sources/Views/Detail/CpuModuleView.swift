@@ -93,7 +93,7 @@ struct CpuModuleView: View {
                     xDomain: xDomain,
                     fixedYMax: 100,
                     timeRange: timeRange,
-                    yLabelWidth: 28,
+                    yLabelWidth: 34,
                     yLabel: { "\(Int($0))%" },
                     series: [
                         LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.22, value: \.cpuTotal),
@@ -113,19 +113,19 @@ struct CpuModuleView: View {
     private func cpuHoverCard(for point: TimeSeriesPoint) -> some View {
         HStack(spacing: 6) {
             Text(DetailDashboardHelpers.formatPreciseTime(point.timestamp))
-                .font(.caption2.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             Text("总 \(formatPercent(point.cpuTotal))")
-                .font(.caption2.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.blue)
                 .monospacedDigit()
             Text("用 \(formatPercent(point.cpuUser))")
-                .font(.caption2)
+                .font(.caption)
                 .foregroundStyle(.cyan)
                 .monospacedDigit()
             Text("系 \(formatPercent(point.cpuSystem))")
-                .font(.caption2)
+                .font(.caption)
                 .foregroundStyle(.orange)
                 .monospacedDigit()
         }
@@ -172,10 +172,10 @@ struct CpuModuleView: View {
             ForEach(cpu.perCoreUsage) { core in
                 HStack(spacing: 5) {
                     Text("C\(core.id)")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
-                        .frame(width: 22, alignment: .leading)
+                        .frame(width: 26, alignment: .leading)
 
                     let ratio = min(1, max(0, core.usagePercent / 100))
                     ZStack(alignment: .leading) {
@@ -186,12 +186,12 @@ struct CpuModuleView: View {
                             .scaleEffect(x: max(0.02, ratio), y: 1, anchor: .leading)
                     }
                     .clipShape(Capsule())
-                    .frame(height: 5)
+                    .frame(height: 5.5)
 
                     Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .monospacedDigit()
-                        .frame(width: 30, alignment: .trailing)
+                        .frame(width: 36, alignment: .trailing)
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
@@ -203,7 +203,7 @@ struct CpuModuleView: View {
 
     private var heatmapCoreGrid: some View {
         let columns = [
-            GridItem(.adaptive(minimum: 40, maximum: 54), spacing: 4)
+            GridItem(.adaptive(minimum: 46, maximum: 60), spacing: 4)
         ]
 
         return ScrollView {
@@ -214,15 +214,15 @@ struct CpuModuleView: View {
 
                     VStack(spacing: 0.5) {
                         Text("C\(core.id)")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                         Text(MetricFormatters.formatPercent(core.usagePercent, decimals: 0, clampTo100: true))
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .monospacedDigit()
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3)
+                    .padding(.vertical, 3.5)
                     .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -232,7 +232,7 @@ struct CpuModuleView: View {
                 }
             }
         }
-        .frame(height: 84)
+        .frame(height: 92)
     }
 
     private func coreUsageColor(_ percent: Double) -> Color {

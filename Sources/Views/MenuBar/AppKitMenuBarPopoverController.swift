@@ -13,7 +13,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
     private let onTogglePin: (UUID) -> Void
     private let onQuit: () -> Void
 
-    private let popoverWidth: CGFloat = 348
+    private let popoverWidth: CGFloat = 376
     private let rootStack = NSStackView()
     private let onlineCountLabel = NSTextField(labelWithString: "")
     private let demoBadge = AppKitPillLabel(
@@ -219,18 +219,18 @@ final class AppKitMenuBarPopoverController: NSViewController {
         reconnectButton.imagePosition = .imageLeading
         reconnectButton.bezelStyle = .rounded
         reconnectButton.controlSize = .small
-        reconnectButton.font = .systemFont(ofSize: 11, weight: .medium)
+        reconnectButton.font = AppKitTypography.popoverButton
         reconnectButton.target = self
         reconnectButton.action = #selector(handleReconnectPinnedOrAll)
 
         let settingsBtn = NSButton(title: "设置…", target: self, action: #selector(handleOpenSettings))
         settingsBtn.isBordered = false
-        settingsBtn.font = .systemFont(ofSize: 11)
+        settingsBtn.font = AppKitTypography.popoverButton
         settingsBtn.contentTintColor = .labelColor
 
         let quitBtn = NSButton(title: "退出", target: self, action: #selector(handleQuit))
         quitBtn.isBordered = false
-        quitBtn.font = .systemFont(ofSize: 11)
+        quitBtn.font = AppKitTypography.popoverButton
         quitBtn.contentTintColor = .secondaryLabelColor
 
         let stack = NSStackView(views: [openBtn, reconnectButton, NSView(), settingsBtn, quitBtn])
@@ -257,7 +257,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         btn.imagePosition = .imageLeading
         btn.bezelStyle = .rounded
         btn.controlSize = .small
-        btn.font = .systemFont(ofSize: 11, weight: .medium)
+        btn.font = AppKitTypography.popoverButton
         return btn
     }
 
@@ -273,7 +273,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         icon.contentTintColor = .secondaryLabelColor
 
         let label = NSTextField(labelWithString: "暂无已配置的服务器")
-        label.font = .systemFont(ofSize: 12)
+        label.font = AppKitTypography.popoverLabel
         label.textColor = .secondaryLabelColor
 
         let btn = NSButton(title: "打开主窗口添加", target: self, action: #selector(handleOpenMainWindow))
@@ -307,11 +307,11 @@ final class AppKitMenuBarPopoverController: NSViewController {
         icon.contentTintColor = .secondaryLabelColor
 
         let title = NSTextField(labelWithString: "尚未置顶服务器")
-        title.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        title.font = AppKitTypography.popoverSectionTitle
         title.textColor = .labelColor
 
         let subtitle = NSTextField(wrappingLabelWithString: "在主窗口中点击任意服务器的图钉图标后，即可在此快速查看该主机的实时状态与容器信息。")
-        subtitle.font = .systemFont(ofSize: 11)
+        subtitle.font = AppKitTypography.popoverLabel
         subtitle.textColor = .secondaryLabelColor
         subtitle.alignment = .center
         subtitle.maximumNumberOfLines = 2
@@ -399,7 +399,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
             }
         } else {
             let statusLabel = NSTextField(wrappingLabelWithString: server.connectionState.errorDetail ?? server.connectionState.statusLabel)
-            statusLabel.font = .systemFont(ofSize: 11)
+            statusLabel.font = AppKitTypography.popoverLabel
             statusLabel.textColor = .secondaryLabelColor
             statusLabel.maximumNumberOfLines = 2
             contentStack.addArrangedSubview(statusLabel)
@@ -438,7 +438,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
                 text: formatLatency(latency),
                 textColor: .secondaryLabelColor,
                 fillColor: NSColor.labelColor.withAlphaComponent(0.06),
-                fixedWidth: 54
+                fixedWidth: 62
             )
             trailingViews.append(pill)
         } else if !server.connectionState.isConnected {
@@ -773,27 +773,27 @@ final class AppKitMenuBarPopoverController: NSViewController {
         case .ok:
             if summary.abnormalCount > 0 {
                 let abn = NSTextField(labelWithString: "异常 \(summary.abnormalCount)")
-                abn.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+                abn.font = AppKitTypography.popoverBadge
                 abn.textColor = .systemOrange
                 headerViews.append(abn)
             }
             let count = NSTextField(labelWithString: "运行 \(summary.runningCount)/\(summary.totalCount)")
-            count.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+            count.font = AppKitTypography.popoverBadge
             count.textColor = summary.runningCount > 0 ? .systemGreen : .secondaryLabelColor
             headerViews.append(count)
         case .permissionDenied:
             let lbl = NSTextField(labelWithString: "无权限访问")
-            lbl.font = .systemFont(ofSize: 10, weight: .medium)
+            lbl.font = AppKitTypography.popoverBadge
             lbl.textColor = .systemOrange
             headerViews.append(lbl)
         case .daemonStopped:
             let lbl = NSTextField(labelWithString: "服务未运行")
-            lbl.font = .systemFont(ofSize: 10, weight: .medium)
+            lbl.font = AppKitTypography.popoverBadge
             lbl.textColor = .secondaryLabelColor
             headerViews.append(lbl)
         case .error:
             let lbl = NSTextField(labelWithString: "采集异常")
-            lbl.font = .systemFont(ofSize: 10, weight: .medium)
+            lbl.font = AppKitTypography.popoverBadge
             lbl.textColor = .systemOrange
             headerViews.append(lbl)
         case .unavailable:
@@ -814,7 +814,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         if summary.availability == .ok {
             if summary.containers.isEmpty {
                 let empty = NSTextField(labelWithString: "暂无容器")
-                empty.font = .systemFont(ofSize: 10.5)
+                empty.font = AppKitTypography.popoverLabel
                 empty.textColor = .tertiaryLabelColor
                 mainStack.addArrangedSubview(empty)
             } else {
@@ -897,13 +897,13 @@ final class AppKitMenuBarPopoverController: NSViewController {
         cpuLabel.font = AppKitTypography.popoverRowMetric
         cpuLabel.alignment = .right
         cpuLabel.translatesAutoresizingMaskIntoConstraints = false
-        cpuLabel.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        cpuLabel.widthAnchor.constraint(equalToConstant: 56).isActive = true
 
         let memLabel = NSTextField(labelWithString: "")
         memLabel.font = AppKitTypography.popoverRowMetric
         memLabel.alignment = .right
         memLabel.translatesAutoresizingMaskIntoConstraints = false
-        memLabel.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        memLabel.widthAnchor.constraint(equalToConstant: 74).isActive = true
 
         if container.state.isRunning {
             if let cpu = container.cpuPercent {
@@ -1127,7 +1127,7 @@ private final class AppKitPillLabel: NSView {
         self.label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
-        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        label.font = AppKitTypography.popoverBadge
         label.textColor = textColor
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false

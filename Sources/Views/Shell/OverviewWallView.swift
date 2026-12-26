@@ -209,10 +209,10 @@ struct OverviewWallView: View {
                 .fill(dotColor)
                 .frame(width: 7, height: 7)
             Text(title)
-                .font(.caption)
+                .font(AppTypography.fieldLabel)
                 .foregroundStyle(.secondary)
             Text("\(value)")
-                .font(.callout.weight(.semibold).monospacedDigit())
+                .font(.system(size: 14, weight: .semibold).monospacedDigit())
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
@@ -238,9 +238,8 @@ struct OverviewWallView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LiquidGlassGroup(spacing: 14) {
-                    LazyVGrid(columns: gridColumns, spacing: 14) {
-                        ForEach(filteredServers) { server in
+                LazyVGrid(columns: gridColumns, spacing: 14) {
+                    ForEach(filteredServers) { server in
                         ServerOverviewCard(
                             server: server,
                             settings: store.settings,
@@ -294,7 +293,6 @@ struct OverviewWallView: View {
                         }
                     }
                 }
-                }
                 .padding(14)
             }
         }
@@ -335,14 +333,15 @@ private struct ServerOverviewCard: View {
         .liquidGlassCard(
             cornerRadius: 18,
             tint: isPinned ? Color.accentColor.opacity(0.08) : nil,
-            interactive: true
+            interactive: false
         )
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(
-                    isHovering ? Color.accentColor.opacity(0.38) : Color.clear,
-                    lineWidth: 1
+                    isHovering ? Color.accentColor.opacity(0.42) : Color.clear,
+                    lineWidth: 1.25
                 )
+                .allowsHitTesting(false)
         }
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onHover { hovering in
@@ -398,7 +397,7 @@ private struct ServerOverviewCard: View {
 
             HStack(spacing: 6) {
                 Text(subtitleText)
-                    .font(.caption)
+                    .font(AppTypography.fieldLabel)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -408,11 +407,11 @@ private struct ServerOverviewCard: View {
                 if let snapshot = server.latestSnapshot {
                     HStack(spacing: 3) {
                         Image(systemName: "clock")
-                            .font(.caption2)
+                            .font(.caption)
                         Text(MetricFormatters.formatUptime(snapshot.uptimeSeconds))
                             .monospacedDigit()
                     }
-                    .font(.caption2)
+                    .font(AppTypography.codeMeta)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 }
@@ -429,7 +428,7 @@ private struct ServerOverviewCard: View {
 
     private var statusBadge: some View {
         Text(server.connectionState.shortBadgeLabel)
-            .font(.caption2.weight(.semibold).monospacedDigit())
+            .font(AppTypography.microBadge.weight(.semibold).monospacedDigit())
             .foregroundStyle(server.connectionState.indicatorColor)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -458,7 +457,7 @@ private struct ServerOverviewCard: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(width: 88, alignment: .leading)
+                .frame(width: 102, alignment: .leading)
 
                 cpuSparkline
                     .frame(height: 38)
@@ -513,6 +512,7 @@ private struct ServerOverviewCard: View {
                 maxValue: 100,
                 color: lineColor
             )
+            .allowsHitTesting(false)
             .transaction { $0.animation = nil }
         } else {
             RoundedRectangle(cornerRadius: 6, style: .continuous)

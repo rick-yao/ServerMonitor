@@ -138,7 +138,7 @@ struct DiskModuleView: View {
                     .font(AppTypography.metricValueStrong)
                     .foregroundStyle(usageColor)
                     .monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 52, alignment: .trailing)
             }
 
             ZStack(alignment: .leading) {
@@ -178,7 +178,7 @@ struct DiskModuleView: View {
                     xDomain: xDomain,
                     fixedYMax: nil,
                     timeRange: timeRange,
-                    yLabelWidth: 46,
+                    yLabelWidth: 54,
                     yLabel: { formatSpeed($0, unit: .bytesPerSec) },
                     series: [
                         LightweightChartSeries(color: .blue, lineWidth: 1.75, fillTopOpacity: 0.20, value: \.diskReadBytesPerSec),

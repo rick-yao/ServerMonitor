@@ -56,11 +56,9 @@ struct ServerDetailView: View {
                 BasicInfoHeaderView(runtime: runtime, store: store)
 
                 if let snapshot = runtime.latestSnapshot {
-                    LiquidGlassGroup(spacing: 10) {
-                        dashboardContent(for: snapshot)
-                    }
-                    .opacity(isConnectionDegraded ? 0.62 : 1.0)
-                    .animation(.easeInOut(duration: 0.2), value: isConnectionDegraded)
+                    dashboardContent(for: snapshot)
+                        .opacity(isConnectionDegraded ? 0.62 : 1.0)
+                        .animation(.easeInOut(duration: 0.2), value: isConnectionDegraded)
                 } else {
                     emptySnapshotPlaceholder
                 }
