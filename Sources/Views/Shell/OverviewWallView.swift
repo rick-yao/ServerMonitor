@@ -239,8 +239,12 @@ struct OverviewWallView: View {
                         ServerOverviewCard(
                             server: server,
                             settings: store.settings,
+                            isPinned: store.isServerPinned(server.id),
                             onSelect: {
                                 store.selectSidebarItem(.server(server.id))
+                            },
+                            onTogglePin: {
+                                store.togglePinServer(id: server.id)
                             },
                             onRetry: {
                                 store.reconnectServer(id: server.id)
@@ -250,6 +254,16 @@ struct OverviewWallView: View {
                             }
                         )
                         .contextMenu {
+                            let isPinned = store.isServerPinned(server.id)
+                            Button {
+                                store.togglePinServer(id: server.id)
+                            } label: {
+                                Label(
+                                    isPinned ? "取消菜单栏置顶" : "置顶到菜单栏",
+                                    systemImage: isPinned ? "pin.slash" : "pin"
+                                )
+                            }
+                            Divider()
                             Button {
                                 store.reconnectServer(id: server.id)
                             } label: {
@@ -286,7 +300,9 @@ struct OverviewWallView: View {
 private struct ServerOverviewCard: View {
     let server: ServerRuntimeState
     let settings: AppSettings
+    let isPinned: Bool
     let onSelect: () -> Void
+    let onTogglePin: () -> Void
     let onRetry: () -> Void
     let onVerifyHostKey: (HostKeyChallenge) -> Void
 
@@ -353,6 +369,22 @@ private struct ServerOverviewCard: View {
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
+
+                Button {
+                    onTogglePin()
+                } label: {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.caption2)
+                        .foregroundStyle(isPinned ? Color.accentColor : Color.secondary)
+                        .padding(4)
+                        .background(
+                            Circle()
+                                .fill(isPinned ? Color.accentColor.opacity(0.14) : Color.primary.opacity(isHovering ? 0.06 : 0))
+                        )
+                }
+                .buttonStyle(.plain)
+                .opacity(isPinned || isHovering ? 1 : 0.45)
+                .help(isPinned ? "取消菜单栏置顶" : "置顶到菜单栏（仅可置顶 1 台）")
 
                 statusBadge
             }

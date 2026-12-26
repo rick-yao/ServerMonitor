@@ -128,10 +128,39 @@ final class MonitorStore {
         servers.count - onlineCount - reconnectingCount
     }
 
+    /// Explicitly pinned server (strictly at most one).
+    var explicitlyPinnedServer: ServerRuntimeState? {
+        guard let pinnedID = settings.pinnedMenuBarServerID else { return nil }
+        return serverByID[pinnedID] ?? servers.first(where: { $0.id == pinnedID })
+    }
+
+    func isServerPinned(_ id: UUID) -> Bool {
+        settings.pinnedMenuBarServerID == id
+    }
+
+    /// Enforces single-pin semantics: pins `id` (replacing any previously pinned server), or unpins if already pinned.
+    func togglePinServer(id: UUID) {
+        if settings.pinnedMenuBarServerID == id {
+            settings.pinnedMenuBarServerID = nil
+        } else {
+            settings.pinnedMenuBarServerID = id
+            // If main window is hidden, ensure the newly pinned server stays connected in lightweight mode.
+            if !isMainWindowVisible && !isSystemSleeping && !settings.demoModeEnabled {
+                if let session = activeSessions[id] {
+                    Task {
+                        await session.setProcessCollectionEnabled(false)
+                        await session.resume()
+                    }
+                } else if let server = serverByID[id] ?? servers.first(where: { $0.id == id }), server.config.isEnabled {
+                    connectServer(id: id)
+                }
+            }
+        }
+    }
+
     var pinnedMenuBarServer: ServerRuntimeState? {
-        if let pinnedID = settings.pinnedMenuBarServerID,
-           let matched = servers.first(where: { $0.id == pinnedID }) {
-            return matched
+        if let explicit = explicitlyPinnedServer {
+            return explicit
         }
         return servers.first(where: { $0.connectionState.isConnected }) ?? servers.first
     }
@@ -511,7 +540,7 @@ final class MonitorStore {
                 }
             }
             syncDetailVisibility()
-        } else if settings.showMenuBarIcon && settings.pinnedMenuBarMetric != .iconOnly,
+        } else if settings.showMenuBarIcon && (settings.pinnedMenuBarMetric != .iconOnly || explicitlyPinnedServer != nil),
                   let pinnedID = pinnedMenuBarServer?.id,
                   let pinnedSession = activeSessions[pinnedID] {
             Task {
@@ -525,7 +554,8 @@ final class MonitorStore {
         isMainWindowVisible = false
         syncDetailVisibility()
 
-        let keepPinnedAlive = settings.showMenuBarIcon && settings.pinnedMenuBarMetric != .iconOnly
+        let keepPinnedAlive = settings.showMenuBarIcon
+            && (settings.pinnedMenuBarMetric != .iconOnly || explicitlyPinnedServer != nil)
         if settings.demoModeEnabled {
             if !keepPinnedAlive {
                 stopDemoTicker()

@@ -171,7 +171,11 @@ struct MainWindowView<DetailContent: View>: View {
                 ForEach(filteredGroupedServers, id: \.group) { section in
                     Section(isExpanded: groupExpandedBinding(for: section.group)) {
                         ForEach(section.servers) { server in
-                            SidebarServerRow(server: server, settings: store.settings)
+                            SidebarServerRow(
+                                server: server,
+                                settings: store.settings,
+                                isPinned: store.isServerPinned(server.id)
+                            )
                                 .tag(SidebarSelection.server(server.id))
                                 .contextMenu {
                                     serverContextMenu(for: server)
@@ -230,6 +234,18 @@ struct MainWindowView<DetailContent: View>: View {
 
     @ViewBuilder
     private func serverContextMenu(for server: ServerRuntimeState) -> some View {
+        let isPinned = store.isServerPinned(server.id)
+        Button {
+            store.togglePinServer(id: server.id)
+        } label: {
+            Label(
+                isPinned ? "取消菜单栏置顶" : "置顶到菜单栏",
+                systemImage: isPinned ? "pin.slash" : "pin"
+            )
+        }
+
+        Divider()
+
         Button {
             store.reconnectServer(id: server.id)
         } label: {
@@ -385,15 +401,23 @@ struct MainWindowView<DetailContent: View>: View {
 private struct SidebarServerRow: View {
     let server: ServerRuntimeState
     let settings: AppSettings
+    let isPinned: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             ConnectionStatusDot(state: server.connectionState, size: 8)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(server.config.name)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(server.config.name)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    if isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
 
                 Text(compactSummary)
                     .font(.caption2)

@@ -226,4 +226,48 @@ struct MonitorStoreTests {
         #expect(factory.sessions[0].didTerminateImmediately == true)
         #expect(store.servers[0].connectionState == .disconnected)
     }
+
+    @Test("Pinning enforces single-server exclusivity and clears on unpin or delete")
+    @MainActor
+    func singlePinExclusivity() {
+        let suiteName = "test.servermonitor.pin.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s1 = ServerConfig(name: "Storage", host: "192.168.1.10")
+        let s2 = ServerConfig(name: "Debian", host: "192.168.1.20")
+        let services = MonitorServices(
+            configStore: StubServerConfigStore(initialServers: [s1, s2]),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory()
+        )
+        let settings = AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"])
+        let store = MonitorStore(services: services, settings: settings)
+        store.bootstrap()
+
+        #expect(store.explicitlyPinnedServer == nil)
+
+        store.togglePinServer(id: s1.id)
+        #expect(store.isServerPinned(s1.id) == true)
+        #expect(store.isServerPinned(s2.id) == false)
+        #expect(store.explicitlyPinnedServer?.id == s1.id)
+
+        // Pinning a second server must replace the first (only 1 pinned at a time)
+        store.togglePinServer(id: s2.id)
+        #expect(store.isServerPinned(s1.id) == false)
+        #expect(store.isServerPinned(s2.id) == true)
+        #expect(store.explicitlyPinnedServer?.id == s2.id)
+
+        // Toggling the pinned server unpins it
+        store.togglePinServer(id: s2.id)
+        #expect(store.explicitlyPinnedServer == nil)
+
+        // Deleting a pinned server clears the pin
+        store.togglePinServer(id: s1.id)
+        #expect(store.explicitlyPinnedServer?.id == s1.id)
+        store.deleteServer(id: s1.id)
+        #expect(store.explicitlyPinnedServer == nil)
+    }
 }
