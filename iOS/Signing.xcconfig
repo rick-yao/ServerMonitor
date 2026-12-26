@@ -1,0 +1,4 @@
+// Default empty team for open-source clones.
+// Copy Local.xcconfig.example -> Local.xcconfig to configure your personal Apple Development Team locally.
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"

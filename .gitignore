@@ -43,6 +43,8 @@ Package.resolved
 
 # Local runtime configs & credentials (never commit)
 servers.json
+known_hosts.json
+iOS/Local.xcconfig
 .env
 .env.*
 *.pem

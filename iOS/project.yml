@@ -1,0 +1,90 @@
+name: ServerMonitoriOS
+options:
+  bundleIdPrefix: com.servermonitor
+  deploymentTarget:
+    iOS: "27.0"
+  generateEmptyDirectories: false
+  defaultConfig: Debug
+
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+packages:
+  ServerMonitorCore:
+    path: ../../ServerMonitorCore
+  swift-nio-ssh:
+    url: https://github.com/apple/swift-nio-ssh.git
+    from: 0.9.0
+
+targets:
+  ServerMonitor:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+    dependencies:
+      - package: ServerMonitorCore
+      - package: swift-nio-ssh
+        product: NIOSSH
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.servermonitor.ios
+        PRODUCT_NAME: ServerMonitor
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        UIOBSERVATION_TRACKING_ENABLED: YES
+    scheme:
+      testTargets:
+        - ServerMonitorTests
+
+  ServerMonitorTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/ServerMonitorIOSTests
+    dependencies:
+      - target: ServerMonitor
+      - package: ServerMonitorCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.servermonitor.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/ServerMonitor.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ServerMonitor"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+
+  ServerMonitorUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/ServerMonitorUITests
+    dependencies:
+      - target: ServerMonitor
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.servermonitor.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ServerMonitor
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+    scheme:
+      testTargets:
+        - ServerMonitorUITests
