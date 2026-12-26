@@ -141,12 +141,11 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     private struct StatusBarVisualKey: Equatable {
         let hasPinned: Bool
         let isPinnedConnected: Bool
-        let isDarkMenuBar: Bool
         let statusText: String
     }
 
     private var statusItem: NSStatusItem?
-    private var appAppearanceObservation: NSKeyValueObservation?
+    private var statusDotView: StatusBarDotView?
     private var lastRenderedStatusKey: StatusBarVisualKey?
     private var popover: NSPopover?
     private var uiProcess: Process?
@@ -339,13 +338,10 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
                     button.target = self
                     button.action = #selector(toggleStatusBarPopover(_:))
                     button.imagePosition = .imageLeading
-                }
-                if appAppearanceObservation == nil {
-                    appAppearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-                        Task { @MainActor [weak self] in
-                            self?.updateStatusItemButtonVisuals()
-                        }
-                    }
+                    let dot = StatusBarDotView()
+                    dot.isHidden = true
+                    button.addSubview(dot)
+                    statusDotView = dot
                 }
                 statusItem = item
                 lastRenderedStatusKey = nil
@@ -353,8 +349,8 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             updateStatusItemButtonVisuals()
         } else {
             closePopoverImmediately()
-            appAppearanceObservation?.invalidate()
-            appAppearanceObservation = nil
+            statusDotView?.removeFromSuperview()
+            statusDotView = nil
             lastRenderedStatusKey = nil
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
@@ -369,23 +365,20 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         let pinned = store.explicitlyPinnedServer
         let hasPinned = pinned != nil
         let isPinnedConnected = pinned?.connectionState.isConnected ?? false
-        let isDarkMenuBar = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let statusText = store.menuBarStatusText
 
         let key = StatusBarVisualKey(
             hasPinned: hasPinned,
             isPinnedConnected: isPinnedConnected,
-            isDarkMenuBar: isDarkMenuBar,
             statusText: statusText
         )
         guard key != lastRenderedStatusKey else { return }
         lastRenderedStatusKey = key
 
         if hasPinned {
-            button.image = MenuBarIconRenderer.badgedServerIcon(
-                isConnected: isPinnedConnected,
-                isDarkMode: isDarkMenuBar
-            )
+            // Native macOS template cutout icon: macOS automatically tints it pure white
+            // on dark menu bars / dark wallpapers and black on light menu bars!
+            button.image = MenuBarIconRenderer.templateServerIconWithCutout()
         } else {
             let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
             let symbol = NSImage(systemSymbolName: "server.rack", accessibilityDescription: "ServerMonitor")?
@@ -405,6 +398,43 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             )
             button.imagePosition = .imageLeading
         }
+
+        if let dot = statusDotView {
+            dot.isHidden = !hasPinned
+            if hasPinned {
+                dot.dotColor = isPinnedConnected
+                    ? NSColor(srgbRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+                    : NSColor(srgbRed: 0.60, green: 0.62, blue: 0.66, alpha: 1.0)
+            }
+        }
+
+        layoutStatusDotOverlay(in: button)
+        DispatchQueue.main.async { [weak self, weak button] in
+            guard let self, let button else { return }
+            self.layoutStatusDotOverlay(in: button)
+        }
+    }
+
+    private func layoutStatusDotOverlay(in button: NSStatusBarButton) {
+        guard let dot = statusDotView, !dot.isHidden else { return }
+        button.layoutSubtreeIfNeeded()
+        let imageRect: NSRect
+        if let cell = button.cell as? NSButtonCell {
+            imageRect = cell.imageRect(forBounds: button.bounds)
+        } else {
+            imageRect = NSRect(
+                x: (button.bounds.width - 18) * 0.5,
+                y: (button.bounds.height - 18) * 0.5,
+                width: 18,
+                height: 18
+            )
+        }
+        dot.frame = NSRect(
+            x: imageRect.minX + 11.25,
+            y: imageRect.minY + 11.25,
+            width: 5.5,
+            height: 5.5
+        )
     }
 
     @objc
@@ -583,6 +613,30 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
         if let ipcStateObserver { distCenter.removeObserver(ipcStateObserver) }
         if let ipcLiveObserver { distCenter.removeObserver(ipcLiveObserver) }
         if let ipcQuitObserver { distCenter.removeObserver(ipcQuitObserver) }
+    }
+}
+
+/// Non-interactive colored status dot overlay placed inside the template icon's bottom-right cutout.
+private final class StatusBarDotView: NSView {
+    var dotColor: NSColor = .systemGreen {
+        didSet { needsDisplay = true }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func updateLayer() {
+        layer?.backgroundColor = dotColor.cgColor
+        layer?.cornerRadius = bounds.width * 0.5
     }
 }
 

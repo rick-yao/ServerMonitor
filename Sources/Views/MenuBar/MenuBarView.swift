@@ -56,6 +56,77 @@ enum MenuBarIconRenderer {
     }
 
     private static var cache: [CacheKey: NSImage] = [:]
+    private static var cachedTemplateCutout: NSImage?
+
+    /// Returns a native macOS template (`isTemplate = true`) 18x18pt `server.rack` icon with a
+    /// transparent bottom-right circular cutout so macOS automatically tints the icon white on
+    /// dark menu bars / dark wallpapers and black on light menu bars across all displays.
+    static func templateServerIconWithCutout() -> NSImage {
+        if let cached = cachedTemplateCutout {
+            return cached
+        }
+
+        let pointSize = NSSize(width: 18, height: 18)
+        let scale: CGFloat = 2.0
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(pointSize.width * scale),
+            pixelsHigh: Int(pointSize.height * scale),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            let fallback = NSImage(systemSymbolName: "server.rack", accessibilityDescription: "ServerMonitor") ?? NSImage()
+            fallback.isTemplate = true
+            return fallback
+        }
+        rep.size = pointSize
+
+        NSGraphicsContext.saveGraphicsState()
+        if let graphicsContext = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = graphicsContext
+            let cgContext = graphicsContext.cgContext
+            cgContext.interpolationQuality = .high
+            cgContext.setAllowsAntialiasing(true)
+            cgContext.setShouldAntialias(true)
+
+            let rect = NSRect(origin: .zero, size: pointSize)
+            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.black]))
+
+            if let symbol = NSImage(
+                systemSymbolName: "server.rack",
+                accessibilityDescription: "ServerMonitor"
+            )?.withSymbolConfiguration(config) {
+                let symbolSize = symbol.size
+                let drawRect = NSRect(
+                    x: (rect.width - symbolSize.width) * 0.5,
+                    y: (rect.height - symbolSize.height) * 0.5,
+                    width: symbolSize.width,
+                    height: symbolSize.height
+                )
+                symbol.draw(in: drawRect)
+            }
+
+            // Punch clean bottom-right circular cutout (matches flipped dot rect at (11.25, 11.25, 5.5, 5.5))
+            let cutoutRect = NSRect(x: 10.25, y: 0.25, width: 7.5, height: 7.5)
+            cgContext.saveGState()
+            cgContext.setBlendMode(.clear)
+            NSBezierPath(ovalIn: cutoutRect).fill()
+            cgContext.restoreGState()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let image = NSImage(size: pointSize)
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        cachedTemplateCutout = image
+        return image
+    }
 
     static func badgedServerIcon(isConnected: Bool, isDarkMode: Bool) -> NSImage {
         let key = CacheKey(isConnected: isConnected, isDarkMode: isDarkMode)
