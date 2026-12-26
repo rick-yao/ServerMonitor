@@ -49,7 +49,7 @@ struct MenuBarLabelView: View {
 /// Renders a fixed-width (`18x18` pt, 2x Retina bitmap) menu bar `server.rack` icon
 /// with an embedded bottom-right green/gray connection dot, keeping the status item width unchanged.
 @MainActor
-private enum MenuBarIconRenderer {
+enum MenuBarIconRenderer {
     private struct CacheKey: Hashable {
         let isConnected: Bool
         let isDarkMode: Bool
@@ -147,13 +147,20 @@ private enum MenuBarIconRenderer {
 
 struct MenuBarPopoverView: View {
     var store: MonitorStore
+    var onOpenMainWindow: () -> Void
+    var onOpenSettings: () -> Void
+    var onDismiss: () -> Void
 
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
-    @Environment(\.dismiss) private var dismiss
-
-    init(store: MonitorStore) {
+    init(
+        store: MonitorStore,
+        onOpenMainWindow: @escaping () -> Void = {},
+        onOpenSettings: @escaping () -> Void = {},
+        onDismiss: @escaping () -> Void = {}
+    ) {
         self.store = store
+        self.onOpenMainWindow = onOpenMainWindow
+        self.onOpenSettings = onOpenSettings
+        self.onDismiss = onDismiss
     }
 
     private var orderedServers: [ServerRuntimeState] {
@@ -365,48 +372,13 @@ struct MenuBarPopoverView: View {
     // MARK: - Window Activation
 
     private func openMainWindow() {
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-
-        if let existing = NSApp.windows.first(where: { window in
-            window.identifier?.rawValue.hasPrefix("main") == true
-                && window.canBecomeMain
-                && (window.isVisible || window.isMiniaturized)
-        }) {
-            if existing.isMiniaturized {
-                existing.deminiaturize(nil)
-            }
-            existing.makeKeyAndOrderFront(nil)
-        } else {
-            openWindow(id: "main")
-        }
-        store.handleMainWindowDidShow()
-        NSApp.activate()
-        dismiss()
-
-        DispatchQueue.main.async {
-            NSApp.activate()
-            if let mainWindow = NSApp.windows.first(where: { window in
-                window.identifier?.rawValue.hasPrefix("main") == true
-                    && window.canBecomeMain
-            }) {
-                mainWindow.makeKeyAndOrderFront(nil)
-            }
-        }
+        onDismiss()
+        onOpenMainWindow()
     }
 
     private func openSettingsWindow() {
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-        openSettings()
-        NSApp.activate()
-        dismiss()
-
-        DispatchQueue.main.async {
-            NSApp.activate()
-        }
+        onDismiss()
+        onOpenSettings()
     }
 }
 

@@ -60,9 +60,9 @@ struct ConnectionStatusDot: View {
 
 struct MainWindowView<DetailContent: View>: View {
     @Bindable var store: MonitorStore
+    private let onOpenSettings: () -> Void
     private let detailContent: (ServerRuntimeState) -> DetailContent
 
-    @Environment(\.openSettings) private var openSettings
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var searchText: String = ""
     @State private var collapsedGroups: Set<String> = []
@@ -70,9 +70,11 @@ struct MainWindowView<DetailContent: View>: View {
 
     init(
         store: MonitorStore,
+        onOpenSettings: @escaping () -> Void = {},
         @ViewBuilder detailContent: @escaping (ServerRuntimeState) -> DetailContent
     ) {
         self.store = store
+        self.onOpenSettings = onOpenSettings
         self.detailContent = detailContent
     }
 
@@ -338,7 +340,7 @@ struct MainWindowView<DetailContent: View>: View {
                         store.setDemoMode(false)
                     }
                     Button("打开设置…") {
-                        openSettings()
+                        onOpenSettings()
                     }
                 } label: {
                     HStack(spacing: 5) {
