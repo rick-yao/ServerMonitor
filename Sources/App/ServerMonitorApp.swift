@@ -138,8 +138,16 @@ private enum AppDelegateHelpers {
 final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private(set) var store: MonitorStore!
 
+    private struct StatusBarVisualKey: Equatable {
+        let hasPinned: Bool
+        let isPinnedConnected: Bool
+        let isDarkMenuBar: Bool
+        let statusText: String
+    }
+
     private var statusItem: NSStatusItem?
-    private var statusButtonAppearanceObservation: NSKeyValueObservation?
+    private var appAppearanceObservation: NSKeyValueObservation?
+    private var lastRenderedStatusKey: StatusBarVisualKey?
     private var popover: NSPopover?
     private var uiProcess: Process?
 
@@ -331,19 +339,23 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
                     button.target = self
                     button.action = #selector(toggleStatusBarPopover(_:))
                     button.imagePosition = .imageLeading
-                    statusButtonAppearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+                }
+                if appAppearanceObservation == nil {
+                    appAppearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
                         Task { @MainActor [weak self] in
                             self?.updateStatusItemButtonVisuals()
                         }
                     }
                 }
                 statusItem = item
+                lastRenderedStatusKey = nil
             }
             updateStatusItemButtonVisuals()
         } else {
             closePopoverImmediately()
-            statusButtonAppearanceObservation?.invalidate()
-            statusButtonAppearanceObservation = nil
+            appAppearanceObservation?.invalidate()
+            appAppearanceObservation = nil
+            lastRenderedStatusKey = nil
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
                 statusItem = nil
@@ -354,10 +366,24 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
     private func updateStatusItemButtonVisuals() {
         guard let store, let button = statusItem?.button else { return }
 
-        let isDarkMenuBar = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        if let pinned = store.explicitlyPinnedServer {
+        let pinned = store.explicitlyPinnedServer
+        let hasPinned = pinned != nil
+        let isPinnedConnected = pinned?.connectionState.isConnected ?? false
+        let isDarkMenuBar = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let statusText = store.menuBarStatusText
+
+        let key = StatusBarVisualKey(
+            hasPinned: hasPinned,
+            isPinnedConnected: isPinnedConnected,
+            isDarkMenuBar: isDarkMenuBar,
+            statusText: statusText
+        )
+        guard key != lastRenderedStatusKey else { return }
+        lastRenderedStatusKey = key
+
+        if hasPinned {
             button.image = MenuBarIconRenderer.badgedServerIcon(
-                isConnected: pinned.connectionState.isConnected,
+                isConnected: isPinnedConnected,
                 isDarkMode: isDarkMenuBar
             )
         } else {
@@ -368,7 +394,6 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
             button.image = symbol
         }
 
-        let statusText = store.menuBarStatusText
         if statusText.isEmpty {
             button.title = ""
             button.imagePosition = .imageOnly
