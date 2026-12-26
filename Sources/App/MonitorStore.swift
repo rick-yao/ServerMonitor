@@ -393,12 +393,12 @@ final class MonitorStore {
 
     func importSSHHosts(_ entries: [SSHConfigHostEntry], group: String = "SSH 导入") {
         var nextSortOrder = (servers.map(\.config.sortOrder).max() ?? -1) + 1
-        let existingTargets = Set(servers.map { "\($0.config.effectiveSSHTarget):\($0.config.port)" })
+        var existingTargets = Set(servers.map { "\($0.config.effectiveSSHTarget):\($0.config.port)" })
 
         for entry in entries {
             let candidate = entry.toServerConfig(group: group, sortOrder: nextSortOrder)
             let key = "\(candidate.effectiveSSHTarget):\(candidate.port)"
-            guard !existingTargets.contains(key) else { continue }
+            guard existingTargets.insert(key).inserted else { continue }
             addServer(candidate)
             nextSortOrder += 1
         }
