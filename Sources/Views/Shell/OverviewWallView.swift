@@ -605,6 +605,18 @@ private struct ServerOverviewCard: View {
                 Spacer(minLength: 4)
 
                 HStack(spacing: 8) {
+                    if snapshot.gpus.hasGPU, let gpuPct = snapshot.gpus.maxUtilizationPercent {
+                        HStack(spacing: 3) {
+                            Image(systemName: "display")
+                                .font(.caption2)
+                                .foregroundStyle(gpuPct >= 80 ? .orange : .teal)
+                            Text("GPU \(MetricFormatters.formatPercent(gpuPct, decimals: 0))")
+                                .font(AppTypography.codeMeta)
+                                .foregroundStyle(.secondary)
+                        }
+                        .help(snapshot.gpus.devices.map(\.name).joined(separator: ", "))
+                    }
+
                     if snapshot.containers.availability == .ok && snapshot.containers.totalCount > 0 {
                         HStack(spacing: 3) {
                             Image(systemName: "shippingbox")

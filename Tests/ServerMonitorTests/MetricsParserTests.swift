@@ -653,4 +653,165 @@ struct MetricsParserTests {
         #expect(third.snapshot.containers.availability == .permissionDenied)
         #expect(third.snapshot.containers.containers.isEmpty)
     }
+
+    @Test("Parses Intel SR-IOV iGPU with intel_gpu_top CSV (Render + Video engines, freq, power)")
+    func parsesIntelSRIOVWithIntelGpuTop() async throws {
+        let parser = LinuxMetricsParser()
+        let t1 = Date(timeIntervalSince1970: 1_735_000_200)
+
+        let frame = """
+        ---UPTIME---
+        5000.0 10000.0
+        ---GPU---
+        TIME_MS=1735000200000
+        DEV\t0000:00:02.0\tcard0\t0x8086\t0x4692\ti915\t7\tIntel Corporation Alder Lake-S GT1 [UHD Graphics 730] (rev 0c)
+        INTEL_SYSFS\t0000:00:02.0\t1113\t1450\t1450\t2441000\t\t
+        IGT_HDR\t0000:00:02.0\tFreq MHz req,Freq MHz act,IRQ /s,RC6 %,Power W gpu,Power W pkg,RCS %,RCS se,RCS wa,BCS %,BCS se,BCS wa,VCS %,VCS se,VCS wa,VECS %,VECS se,VECS wa,CCS %,CCS se,CCS wa
+        IGT_ROW\t0000:00:02.0\t1379.31,1112.60,0.00,4.27,2.43,18.45,51.74,0.00,0.00,0.00,0.00,0.00,44.63,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00
+        """
+
+        let parsed = try await parser.parseMetricFrame(frame, timestamp: t1, latencyMs: 5, includeVirtualNetwork: false)
+        let gpus = parsed.snapshot.gpus
+        #expect(gpus.hasGPU)
+        #expect(gpus.devices.count == 1)
+
+        let dev = gpus.devices[0]
+        #expect(dev.id == "0000:00:02.0")
+        #expect(dev.name == "Intel UHD Graphics 730")
+        #expect(dev.vendor == .intel)
+        #expect(dev.kind == .integrated)
+        #expect(dev.sriovVFCount == 7)
+        #expect(dev.telemetrySource == .intelGpuTop)
+        #expect(abs((dev.utilizationPercent ?? 0) - 51.74) < 0.01)
+        #expect(dev.engines.count == 2)
+        #expect(dev.engines[0].id == "rcs")
+        #expect(abs(dev.engines[0].utilizationPercent - 51.74) < 0.01)
+        #expect(dev.engines[1].id == "vcs")
+        #expect(abs(dev.engines[1].utilizationPercent - 44.63) < 0.01)
+        #expect(abs((dev.clockMHz ?? 0) - 1112.60) < 0.01)
+        #expect(dev.maxClockMHz == 1450)
+        #expect(abs((dev.powerWatts ?? 0) - 2.43) < 0.01)
+        #expect(abs((parsed.point.gpuUtilPercent ?? 0) - 51.74) < 0.01)
+    }
+
+    @Test("Parses tool-free Intel iGPU via DRM fdinfo deltas and resident shared memory (VM / non-root)")
+    func parsesIntelToolFreeDrmFdinfo() async throws {
+        let parser = LinuxMetricsParser()
+        let t1 = Date(timeIntervalSince1970: 1_735_000_300)
+        let t2 = t1.addingTimeInterval(1.0)
+
+        let frame1 = """
+        ---UPTIME---
+        100.0 200.0
+        ---GPU---
+        TIME_MS=100000
+        DEV\t0000:01:00.0\tcard1\t0x8086\t0x4692\ti915\t0\tIntel Corporation Alder Lake-S GT1 [UHD Graphics 730] (rev 0c)
+        INTEL_SYSFS\t0000:01:00.0\t\t\t\t\t\t
+        FDINFO\t0000:01:00.0\t45\t300000000\t100000000\t0\t0\t0\t414187520
+        """
+
+        let frame2 = """
+        ---UPTIME---
+        101.0 202.0
+        ---GPU---
+        TIME_MS=101000
+        DEV\t0000:01:00.0\tcard1\t0x8086\t0x4692\ti915\t0\tIntel Corporation Alder Lake-S GT1 [UHD Graphics 730] (rev 0c)
+        INTEL_SYSFS\t0000:01:00.0\t\t\t\t\t\t
+        FDINFO\t0000:01:00.0\t45\t1000000000\t450000000\t0\t0\t0\t414187520
+        """
+
+        _ = try await parser.parseMetricFrame(frame1, timestamp: t1, latencyMs: 3, includeVirtualNetwork: false)
+        let second = try await parser.parseMetricFrame(frame2, timestamp: t2, latencyMs: 3, includeVirtualNetwork: false)
+
+        let dev = try #require(second.snapshot.gpus.devices.first)
+        #expect(dev.vendor == .intel)
+        #expect(dev.kind == .integrated)
+        #expect(dev.telemetrySource == .drmFdinfo)
+        // delta render = 700ms / 1000ms = 70%, delta video = 350ms / 1000ms = 35%
+        #expect(abs((dev.utilizationPercent ?? 0) - 70.0) < 0.05)
+        #expect(dev.engines.count == 2)
+        #expect(abs(dev.engines[0].utilizationPercent - 70.0) < 0.05)
+        #expect(abs(dev.engines[1].utilizationPercent - 35.0) < 0.05)
+        #expect(dev.memoryUsedBytes == UInt64(414_187_520))
+        #expect(dev.memoryIsShared == true)
+    }
+
+    @Test("Falls back to tool-free Intel rc6_residency_ms when intel_gpu_top is absent")
+    func parsesIntelToolFreeRc6Fallback() async throws {
+        let parser = LinuxMetricsParser()
+        let t1 = Date(timeIntervalSince1970: 1_735_000_400)
+        let t2 = t1.addingTimeInterval(2.0)
+
+        let frame1 = """
+        ---UPTIME---
+        200.0 400.0
+        ---GPU---
+        TIME_MS=200000
+        DEV\t0000:00:02.0\tcard0\t0x8086\t0x4692\ti915\t0\tIntel Corporation Alder Lake-S GT1 [UHD Graphics 730]
+        INTEL_SYSFS\t0000:00:02.0\t900\t1450\t1450\t10000\t\t
+        """
+
+        let frame2 = """
+        ---UPTIME---
+        202.0 404.0
+        ---GPU---
+        TIME_MS=202000
+        DEV\t0000:00:02.0\tcard0\t0x8086\t0x4692\ti915\t0\tIntel Corporation Alder Lake-S GT1 [UHD Graphics 730]
+        INTEL_SYSFS\t0000:00:02.0\t1100\t1450\t1450\t10800\t\t
+        """
+
+        _ = try await parser.parseMetricFrame(frame1, timestamp: t1, latencyMs: 4, includeVirtualNetwork: false)
+        let second = try await parser.parseMetricFrame(frame2, timestamp: t2, latencyMs: 4, includeVirtualNetwork: false)
+
+        let dev = try #require(second.snapshot.gpus.devices.first)
+        #expect(dev.telemetrySource == .intelRc6)
+        // dt = 2000ms, d_rc6 = 800ms -> idle = 40% -> busy = 60%
+        #expect(abs((dev.utilizationPercent ?? 0) - 60.0) < 0.05)
+        #expect(dev.clockMHz == 1100)
+        #expect(dev.maxClockMHz == 1450)
+    }
+
+    @Test("Parses AMD APU iGPU sysfs and NVIDIA dGPU nvidia-smi with PCI deduplication")
+    func parsesAmdAndNvidiaGPUs() async throws {
+        let parser = LinuxMetricsParser()
+        let t1 = Date(timeIntervalSince1970: 1_735_000_500)
+
+        let frame = """
+        ---UPTIME---
+        300.0 600.0
+        ---GPU---
+        TIME_MS=300000
+        DEV\t0000:0a:00.0\tcard0\t0x1002\t0x15bf\tamdgpu\t0\tAdvanced Micro Devices, Inc. [AMD/ATI] Phoenix1 (rev c5)
+        AMD_SYSFS\t0000:0a:00.0\t38\t268435456\t536870912\t1073741824\t8589934592\t52000\t14500000\t1800
+        DEV\t0000:01:00.0\tcard1\t0x10de\t0x24c9\tnvidia\t0\tNVIDIA Corporation GA104 [GeForce RTX 3060 Ti] (rev a1)
+        NVIDIA\t0\t00000000:01:00.0\tNVIDIA GeForce RTX 3060 Ti\t82\t4096\t8192\t64\t145.5\t1770\t2100
+        """
+
+        let parsed = try await parser.parseMetricFrame(frame, timestamp: t1, latencyMs: 6, includeVirtualNetwork: false)
+        #expect(parsed.snapshot.gpus.devices.count == 2)
+
+        let amd = parsed.snapshot.gpus.devices[0]
+        #expect(amd.vendor == .amd)
+        #expect(amd.kind == .integrated)
+        #expect(amd.telemetrySource == .amdSysfs)
+        #expect(amd.utilizationPercent == 38)
+        #expect(amd.memoryUsedBytes == UInt64(268_435_456))
+        #expect(amd.memoryTotalBytes == UInt64(536_870_912))
+        #expect(amd.temperatureCelsius == 52.0)
+        #expect(abs((amd.powerWatts ?? 0) - 14.5) < 0.01)
+        #expect(amd.clockMHz == 1800)
+
+        let nv = parsed.snapshot.gpus.devices[1]
+        #expect(nv.vendor == .nvidia)
+        #expect(nv.kind == .discrete)
+        #expect(nv.telemetrySource == .nvidiaSmi)
+        #expect(nv.id == "0000:01:00.0")
+        #expect(nv.utilizationPercent == 82)
+        #expect(nv.memoryUsedBytes == UInt64(4096) * 1024 * 1024)
+        #expect(nv.memoryTotalBytes == UInt64(8192) * 1024 * 1024)
+        #expect(nv.temperatureCelsius == 64)
+        #expect(nv.powerWatts == 145.5)
+        #expect(nv.clockMHz == 1770)
+        #expect(nv.maxClockMHz == 2100)
+    }
 }

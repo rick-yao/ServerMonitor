@@ -65,6 +65,68 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         let memoryPercent: Double?
     }
 
+    private struct DrmFdinfoSample: Sendable {
+        let renderNs: UInt64
+        let videoNs: UInt64
+        let vecsNs: UInt64
+        let copyNs: UInt64
+        let computeNs: UInt64
+    }
+
+    private struct RawGpuDev: Sendable {
+        let slot: String
+        let cardName: String
+        let vendorHex: String
+        let deviceHex: String
+        let driver: String
+        let sriovVFCount: Int
+        let rawName: String
+    }
+
+    private struct RawIntelSysfs: Sendable {
+        let actFreqMHz: Double?
+        let curFreqMHz: Double?
+        let maxFreqMHz: Double?
+        let rc6ResidencyMs: UInt64?
+        let tempMilliC: Double?
+        let powerMicroW: Double?
+    }
+
+    private struct RawAmdSysfs: Sendable {
+        let busyPercent: Double?
+        let vramUsed: UInt64?
+        let vramTotal: UInt64?
+        let gttUsed: UInt64?
+        let gttTotal: UInt64?
+        let tempMilliC: Double?
+        let powerMicroW: Double?
+        let sclkMHz: Double?
+    }
+
+    private struct RawFdinfoRow: Sendable {
+        let slot: String
+        let clientID: String
+        let renderNs: UInt64
+        let videoNs: UInt64
+        let vecsNs: UInt64
+        let copyNs: UInt64
+        let computeNs: UInt64
+        let residentBytes: UInt64
+    }
+
+    private struct RawNvidiaRow: Sendable {
+        let index: String
+        let busID: String
+        let name: String
+        let gpuUtilPercent: Double?
+        let memUsedMiB: Double?
+        let memTotalMiB: Double?
+        let tempC: Double?
+        let powerW: Double?
+        let clockMHz: Double?
+        let maxClockMHz: Double?
+    }
+
     private enum FrameSection {
         case none
         case timestamp
@@ -79,6 +141,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         case vnstat
         case containers
         case containerStats
+        case gpu
     }
 
     // MARK: - Stateful Delta Storage
@@ -99,6 +162,9 @@ actor LinuxMetricsParser: MetricsFrameParsing {
     private var cachedVnstat: VnstatSummary?
     private var cachedContainers: ContainerSummary = .unavailable
     private var cachedContainerStats: [String: ContainerResourceSample] = [:]
+    private var previousGpuTimeMs: Int64?
+    private var previousIntelRc6Ms: [String: UInt64] = [:]
+    private var previousDrmFdinfo: [String: DrmFdinfoSample] = [:]
 
     // Reusable scratch buffers to eliminate per-frame allocations
     private var scratchPerCoreFlat: ContiguousArray<CpuJiffies?> = []
@@ -151,6 +217,9 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         cachedVnstat = nil
         cachedContainers = .unavailable
         cachedContainerStats.removeAll(keepingCapacity: true)
+        previousGpuTimeMs = nil
+        previousIntelRc6Ms.removeAll(keepingCapacity: true)
+        previousDrmFdinfo.removeAll(keepingCapacity: true)
     }
 
     // MARK: - One-Shot Static Header Parser
@@ -304,6 +373,18 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         var sawContainerStatsSection = false
         var parsedContainerStats: [String: ContainerResourceSample] = [:]
 
+        // GPU telemetry
+        var sawGpuSection = false
+        var gpuTimeMs: Int64?
+        var rawGpuDevs: [RawGpuDev] = []
+        var seenGpuSlots: Set<String> = []
+        var intelSysfsBySlot: [String: RawIntelSysfs] = [:]
+        var igtHeaderBySlot: [String: String] = [:]
+        var igtRowBySlot: [String: String] = [:]
+        var fdinfoRows: [RawFdinfoRow] = []
+        var amdSysfsBySlot: [String: RawAmdSysfs] = [:]
+        var nvidiaRows: [RawNvidiaRow] = []
+
         // Single-pass SIMD `memchr` line loop
         var pos = 0
         while pos < totalLen {
@@ -342,6 +423,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                             sawContainersSection = true
                         } else if matched == .containerStats {
                             sawContainerStatsSection = true
+                        } else if matched == .gpu {
+                            sawGpuSection = true
                         }
                         pos = nextPos
                         continue
@@ -503,6 +586,21 @@ actor LinuxMetricsParser: MetricsFrameParsing {
                 case .containerStats:
                     let rawLine = Self.makeString(base, start: tStart, end: tEnd)
                     Self.parseContainerStatsLine(rawLine, into: &parsedContainerStats)
+
+                case .gpu:
+                    let rawLine = Self.makeString(base, start: tStart, end: tEnd)
+                    Self.parseGpuLine(
+                        rawLine,
+                        timeMs: &gpuTimeMs,
+                        devs: &rawGpuDevs,
+                        seenSlots: &seenGpuSlots,
+                        intelSysfs: &intelSysfsBySlot,
+                        igtHeaders: &igtHeaderBySlot,
+                        igtRows: &igtRowBySlot,
+                        fdinfoRows: &fdinfoRows,
+                        amdSysfs: &amdSysfsBySlot,
+                        nvidiaRows: &nvidiaRows
+                    )
                 }
             }
 
@@ -659,6 +757,24 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             statsByID: cachedContainerStats
         )
 
+        // GPU telemetry resolution
+        let gpuSummary: GPUSummary
+        if sawGpuSection {
+            gpuSummary = resolveGPUMetrics(
+                gpuTimeMs: gpuTimeMs,
+                fallbackDtSeconds: dt,
+                devs: rawGpuDevs,
+                intelSysfs: intelSysfsBySlot,
+                igtHeaders: igtHeaderBySlot,
+                igtRows: igtRowBySlot,
+                fdinfoRows: fdinfoRows,
+                amdSysfs: amdSysfsBySlot,
+                nvidiaRows: nvidiaRows
+            )
+        } else {
+            gpuSummary = .empty
+        }
+
         // Commit timestamp state
         previousRemoteTimestampMs = remoteTimestampMs
         if uptimeSeconds > 0 {
@@ -677,7 +793,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             diskIO: diskIO,
             processSummary: processSummary,
             topProcesses: topProcesses,
-            containers: resolvedContainers
+            containers: resolvedContainers,
+            gpus: gpuSummary
         )
 
         let point = snapshot.toTimeSeriesPoint(includeVirtualNetwork: includeVirtualNetwork)
@@ -759,6 +876,8 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         switch bodyLen {
         case 2:
             if equalsASCII(base, bodyStart, bodyLen, "DF") { return .df }
+        case 3:
+            if equalsASCII(base, bodyStart, bodyLen, "GPU") { return .gpu }
         case 4:
             if equalsASCII(base, bodyStart, bodyLen, "STAT") { return .stat }
         case 5:
@@ -2178,5 +2297,587 @@ actor LinuxMetricsParser: MetricsFrameParsing {
             return updated
         }
         return merged
+    }
+
+    // MARK: - GPU Parsing & Stateful Delta Resolution
+
+    private nonisolated static func normalizePCISlot(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // nvidia-smi outputs 8-hex domain e.g. "00000000:01:00.0" -> normalize to "0000:01:00.0"
+        if trimmed.count == 16, trimmed.hasPrefix("0000"), trimmed[trimmed.index(trimmed.startIndex, offsetBy: 8)] == ":" {
+            return String(trimmed.dropFirst(4))
+        }
+        return trimmed
+    }
+
+    private nonisolated static func parseOptionalDouble(_ raw: String) -> Double? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty,
+              cleaned != "--",
+              cleaned.lowercased() != "n/a",
+              !cleaned.hasPrefix("[") else {
+            return nil
+        }
+        guard let v = Double(cleaned), v.isFinite else { return nil }
+        return v
+    }
+
+    private nonisolated static func parseOptionalUInt64(_ raw: String) -> UInt64? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if let u = UInt64(cleaned) { return u }
+        if let d = Double(cleaned), d.isFinite, d >= 0, d <= Double(UInt64.max) {
+            return UInt64(d.rounded())
+        }
+        return nil
+    }
+
+    private nonisolated static func parseGpuLine(
+        _ line: String,
+        timeMs: inout Int64?,
+        devs: inout [RawGpuDev],
+        seenSlots: inout Set<String>,
+        intelSysfs: inout [String: RawIntelSysfs],
+        igtHeaders: inout [String: String],
+        igtRows: inout [String: String],
+        fdinfoRows: inout [RawFdinfoRow],
+        amdSysfs: inout [String: RawAmdSysfs],
+        nvidiaRows: inout [RawNvidiaRow]
+    ) {
+        if line.hasPrefix("TIME_MS=") {
+            let val = String(line.dropFirst("TIME_MS=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            timeMs = Int64(val)
+            return
+        }
+
+        let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
+        guard !cols.isEmpty else { return }
+        let kind = cols[0]
+        func col(_ idx: Int) -> String {
+            idx < cols.count ? String(cols[idx]) : ""
+        }
+
+        switch kind {
+        case "DEV":
+            guard cols.count >= 4 else { return }
+            let slot = normalizePCISlot(col(1))
+            guard !slot.isEmpty, seenSlots.insert(slot).inserted else { return }
+            let cardName = col(2).trimmingCharacters(in: .whitespacesAndNewlines)
+            let vendorHex = col(3).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let deviceHex = col(4).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let driver = col(5).trimmingCharacters(in: .whitespacesAndNewlines)
+            let vfCount = Int(col(6).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            let rawName = col(7).trimmingCharacters(in: .whitespacesAndNewlines)
+            devs.append(RawGpuDev(
+                slot: slot,
+                cardName: cardName,
+                vendorHex: vendorHex,
+                deviceHex: deviceHex,
+                driver: driver,
+                sriovVFCount: vfCount,
+                rawName: rawName
+            ))
+
+        case "INTEL_SYSFS":
+            guard cols.count >= 2 else { return }
+            let slot = normalizePCISlot(col(1))
+            guard !slot.isEmpty else { return }
+            intelSysfs[slot] = RawIntelSysfs(
+                actFreqMHz: parseOptionalDouble(col(2)),
+                curFreqMHz: parseOptionalDouble(col(3)),
+                maxFreqMHz: parseOptionalDouble(col(4)),
+                rc6ResidencyMs: parseOptionalUInt64(col(5)),
+                tempMilliC: parseOptionalDouble(col(6)),
+                powerMicroW: parseOptionalDouble(col(7))
+            )
+
+        case "IGT_HDR":
+            guard cols.count >= 3 else { return }
+            let slot = normalizePCISlot(col(1))
+            let hdr = cols[2...].joined(separator: "\t").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !slot.isEmpty && !hdr.isEmpty {
+                igtHeaders[slot] = hdr
+            }
+
+        case "IGT_ROW":
+            guard cols.count >= 3 else { return }
+            let slot = normalizePCISlot(col(1))
+            let row = cols[2...].joined(separator: "\t").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !slot.isEmpty && !row.isEmpty {
+                igtRows[slot] = row
+            }
+
+        case "FDINFO":
+            guard cols.count >= 4 else { return }
+            let slot = normalizePCISlot(col(1))
+            let clientID = col(2).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !slot.isEmpty, !clientID.isEmpty else { return }
+            fdinfoRows.append(RawFdinfoRow(
+                slot: slot,
+                clientID: clientID,
+                renderNs: parseOptionalUInt64(col(3)) ?? 0,
+                videoNs: parseOptionalUInt64(col(4)) ?? 0,
+                vecsNs: parseOptionalUInt64(col(5)) ?? 0,
+                copyNs: parseOptionalUInt64(col(6)) ?? 0,
+                computeNs: parseOptionalUInt64(col(7)) ?? 0,
+                residentBytes: parseOptionalUInt64(col(8)) ?? 0
+            ))
+
+        case "AMD_SYSFS":
+            guard cols.count >= 2 else { return }
+            let slot = normalizePCISlot(col(1))
+            guard !slot.isEmpty else { return }
+            amdSysfs[slot] = RawAmdSysfs(
+                busyPercent: parseOptionalDouble(col(2)),
+                vramUsed: parseOptionalUInt64(col(3)),
+                vramTotal: parseOptionalUInt64(col(4)),
+                gttUsed: parseOptionalUInt64(col(5)),
+                gttTotal: parseOptionalUInt64(col(6)),
+                tempMilliC: parseOptionalDouble(col(7)),
+                powerMicroW: parseOptionalDouble(col(8)),
+                sclkMHz: parseOptionalDouble(col(9))
+            )
+
+        case "NVIDIA":
+            guard cols.count >= 4 else { return }
+            nvidiaRows.append(RawNvidiaRow(
+                index: col(1).trimmingCharacters(in: .whitespacesAndNewlines),
+                busID: normalizePCISlot(col(2)),
+                name: col(3).trimmingCharacters(in: .whitespacesAndNewlines),
+                gpuUtilPercent: parseOptionalDouble(col(4)),
+                memUsedMiB: parseOptionalDouble(col(5)),
+                memTotalMiB: parseOptionalDouble(col(6)),
+                tempC: parseOptionalDouble(col(7)),
+                powerW: parseOptionalDouble(col(8)),
+                clockMHz: parseOptionalDouble(col(9)),
+                maxClockMHz: parseOptionalDouble(col(10))
+            ))
+
+        default:
+            break
+        }
+    }
+
+    private func resolveGPUMetrics(
+        gpuTimeMs: Int64?,
+        fallbackDtSeconds: Double,
+        devs: [RawGpuDev],
+        intelSysfs: [String: RawIntelSysfs],
+        igtHeaders: [String: String],
+        igtRows: [String: String],
+        fdinfoRows: [RawFdinfoRow],
+        amdSysfs: [String: RawAmdSysfs],
+        nvidiaRows: [RawNvidiaRow]
+    ) -> GPUSummary {
+        let gpuDtMs: Double
+        if let curr = gpuTimeMs, let prev = previousGpuTimeMs, curr > prev {
+            gpuDtMs = Double(curr - prev)
+        } else if fallbackDtSeconds > 0 {
+            gpuDtMs = fallbackDtSeconds * 1000.0
+        } else {
+            gpuDtMs = 0
+        }
+        if let curr = gpuTimeMs {
+            previousGpuTimeMs = curr
+        }
+
+        // Compute per-slot DRM fdinfo deltas across active clients
+        var nextFdinfoState: [String: DrmFdinfoSample] = [:]
+        var fdinfoStatsBySlot: [String: (render: Double, video: Double, vecs: Double, copy: Double, compute: Double, memBytes: UInt64, matchedPrev: Bool, clientCount: Int)] = [:]
+
+        for row in fdinfoRows {
+            let key = "\(row.slot)|\(row.clientID)"
+            let currSample = DrmFdinfoSample(
+                renderNs: row.renderNs,
+                videoNs: row.videoNs,
+                vecsNs: row.vecsNs,
+                copyNs: row.copyNs,
+                computeNs: row.computeNs
+            )
+            nextFdinfoState[key] = currSample
+
+            var acc = fdinfoStatsBySlot[row.slot] ?? (0, 0, 0, 0, 0, 0, false, 0)
+            acc.memBytes &+= row.residentBytes
+            acc.clientCount += 1
+
+            if let prev = previousDrmFdinfo[key], gpuDtMs > 0 {
+                let denomNs = gpuDtMs * 1_000_000.0
+                acc.render += Double(Self.safeDelta(row.renderNs, prev.renderNs)) / denomNs * 100.0
+                acc.video += Double(Self.safeDelta(row.videoNs, prev.videoNs)) / denomNs * 100.0
+                acc.vecs += Double(Self.safeDelta(row.vecsNs, prev.vecsNs)) / denomNs * 100.0
+                acc.copy += Double(Self.safeDelta(row.copyNs, prev.copyNs)) / denomNs * 100.0
+                acc.compute += Double(Self.safeDelta(row.computeNs, prev.computeNs)) / denomNs * 100.0
+                acc.matchedPrev = true
+            }
+            fdinfoStatsBySlot[row.slot] = acc
+        }
+        previousDrmFdinfo = nextFdinfoState
+
+        // Map NVIDIA rows by normalized PCI bus ID to deduplicate against DRM cards
+        var nvidiaBySlot: [String: RawNvidiaRow] = [:]
+        for nv in nvidiaRows where !nv.busID.isEmpty {
+            nvidiaBySlot[nv.busID] = nv
+        }
+
+        var devices: [GPUDeviceMetrics] = []
+        var consumedNvidiaSlots: Set<String> = []
+
+        for dev in devs {
+            let vendor = Self.vendorFromHex(dev.vendorHex)
+
+            // If NVIDIA DRM card also has nvidia-smi data, emit the richer nvidia-smi device
+            if vendor == .nvidia, let nv = nvidiaBySlot[dev.slot] {
+                consumedNvidiaSlots.insert(dev.slot)
+                devices.append(Self.buildNvidiaDevice(nv, cardName: dev.cardName))
+                continue
+            }
+
+            let displayName = Self.normalizeGPUDisplayName(
+                rawName: dev.rawName,
+                vendor: vendor,
+                driver: dev.driver,
+                deviceHex: dev.deviceHex
+            )
+
+            switch vendor {
+            case .intel:
+                let sys = intelSysfs[dev.slot]
+                let kind = Self.classifyIntelKind(name: displayName, rawName: dev.rawName, slot: dev.slot)
+                let igtSample: (engines: [GPUEngineMetric], maxUtil: Double?, actFreq: Double?, powerW: Double?)?
+                if let hdr = igtHeaders[dev.slot], let row = igtRows[dev.slot] {
+                    igtSample = Self.parseIntelGpuTopCSV(header: hdr, row: row)
+                } else {
+                    igtSample = nil
+                }
+
+                // Compute optional rc6 hardware residency delta
+                var rc6BusyPct: Double? = nil
+                if let currRc6 = sys?.rc6ResidencyMs {
+                    if let prevRc6 = previousIntelRc6Ms[dev.slot], gpuDtMs > 0 {
+                        let dRc6 = Double(Self.safeDelta(currRc6, prevRc6))
+                        let idlePct = min(100.0, max(0.0, (dRc6 / gpuDtMs) * 100.0))
+                        var busy = Self.clampPercent(100.0 - idlePct)
+                        if (sys?.actFreqMHz ?? 0) == 0 && busy < 2.0 {
+                            busy = 0
+                        }
+                        rc6BusyPct = busy
+                    }
+                    previousIntelRc6Ms[dev.slot] = currRc6
+                }
+
+                let fdStats = fdinfoStatsBySlot[dev.slot]
+                let fdEngines: [GPUEngineMetric] = {
+                    guard let s = fdStats else { return [] }
+                    var list: [GPUEngineMetric] = [
+                        GPUEngineMetric(id: "rcs", name: "3D / Render", utilizationPercent: Self.clampPercent(s.render)),
+                        GPUEngineMetric(id: "vcs", name: "视频编解码", utilizationPercent: Self.clampPercent(s.video))
+                    ]
+                    if s.vecs >= 0.1 {
+                        list.append(GPUEngineMetric(id: "vecs", name: "视频增强", utilizationPercent: Self.clampPercent(s.vecs)))
+                    }
+                    if s.copy >= 0.1 {
+                        list.append(GPUEngineMetric(id: "bcs", name: "拷贝", utilizationPercent: Self.clampPercent(s.copy)))
+                    }
+                    if s.compute >= 0.1 {
+                        list.append(GPUEngineMetric(id: "ccs", name: "计算", utilizationPercent: Self.clampPercent(s.compute)))
+                    }
+                    return list
+                }()
+                let fdMaxUtil: Double? = fdStats.map { s in
+                    Self.clampPercent(max(s.render, max(s.video, max(s.vecs, max(s.copy, s.compute)))))
+                }
+
+                let finalUtil: Double?
+                let finalEngines: [GPUEngineMetric]
+                let source: GPUTelemetrySource
+                let note: String?
+
+                if let igt = igtSample, let util = igt.maxUtil {
+                    // Best: intel_gpu_top PMU (global across host + SR-IOV VMs)
+                    finalUtil = util
+                    finalEngines = igt.engines
+                    source = .intelGpuTop
+                    note = nil
+                } else if let fd = fdStats, fd.matchedPrev, let util = fdMaxUtil, (util >= 0.5 || rc6BusyPct == nil) {
+                    // Tool-free Linux 5.19+ DRM fdinfo per-engine utilization
+                    finalUtil = util
+                    finalEngines = fdEngines
+                    source = .drmFdinfo
+                    note = nil
+                } else if let rc6Busy = rc6BusyPct {
+                    // Tool-free bare-metal hardware GT active % via rc6_residency_ms
+                    finalUtil = rc6Busy
+                    finalEngines = fdEngines
+                    source = .intelRc6
+                    note = nil
+                } else if sys?.rc6ResidencyMs == nil && sys?.actFreqMHz == nil {
+                    // Guest VM (e.g. SR-IOV VF): DRM fdinfo reports 0% when idle or no user-owned DRM processes
+                    finalUtil = fdMaxUtil ?? 0.0
+                    finalEngines = fdEngines
+                    source = .drmFdinfo
+                    note = fdStats == nil ? "空闲（DRM fdinfo）" : nil
+                } else {
+                    finalUtil = fdMaxUtil
+                    finalEngines = fdEngines
+                    source = .freqOnly
+                    note = nil
+                }
+
+                let actFreq = igtSample?.actFreq ?? sys?.actFreqMHz
+                let maxFreq = sys?.maxFreqMHz ?? sys?.curFreqMHz
+                let powerW = igtSample?.powerW ?? sys?.powerMicroW.map { $0 / 1_000_000.0 }
+                let tempC = sys?.tempMilliC.map { $0 / 1000.0 }
+                let memUsed = (fdStats?.memBytes ?? 0) > 0 ? fdStats?.memBytes : nil
+
+                devices.append(GPUDeviceMetrics(
+                    id: dev.slot,
+                    cardName: dev.cardName.isEmpty ? nil : dev.cardName,
+                    name: displayName,
+                    vendor: .intel,
+                    kind: kind,
+                    driver: dev.driver.isEmpty ? nil : dev.driver,
+                    sriovVFCount: dev.sriovVFCount > 0 ? dev.sriovVFCount : nil,
+                    utilizationPercent: finalUtil,
+                    engines: finalEngines,
+                    memoryUsedBytes: memUsed,
+                    memoryTotalBytes: nil,
+                    memoryIsShared: kind == .integrated,
+                    temperatureCelsius: tempC,
+                    powerWatts: powerW,
+                    clockMHz: actFreq,
+                    maxClockMHz: maxFreq,
+                    telemetrySource: source,
+                    telemetryNote: note
+                ))
+
+            case .amd:
+                let amd = amdSysfs[dev.slot]
+                let kind = Self.classifyAmdKind(
+                    name: displayName,
+                    rawName: dev.rawName,
+                    vramTotal: amd?.vramTotal,
+                    gttTotal: amd?.gttTotal
+                )
+                let useGttFallback = (kind == .integrated) && (amd?.vramTotal ?? 0) == 0 && (amd?.gttTotal ?? 0) > 0
+                let memUsed = useGttFallback ? amd?.gttUsed : amd?.vramUsed
+                let memTotal = useGttFallback ? amd?.gttTotal : amd?.vramTotal
+
+                devices.append(GPUDeviceMetrics(
+                    id: dev.slot,
+                    cardName: dev.cardName.isEmpty ? nil : dev.cardName,
+                    name: displayName,
+                    vendor: .amd,
+                    kind: kind,
+                    driver: dev.driver.isEmpty ? nil : dev.driver,
+                    sriovVFCount: dev.sriovVFCount > 0 ? dev.sriovVFCount : nil,
+                    utilizationPercent: amd?.busyPercent.map { Self.clampPercent($0) },
+                    engines: [],
+                    memoryUsedBytes: memUsed,
+                    memoryTotalBytes: memTotal,
+                    memoryIsShared: useGttFallback,
+                    temperatureCelsius: amd?.tempMilliC.map { $0 / 1000.0 },
+                    powerWatts: amd?.powerMicroW.map { $0 / 1_000_000.0 },
+                    clockMHz: amd?.sclkMHz,
+                    maxClockMHz: nil,
+                    telemetrySource: .amdSysfs
+                ))
+
+            case .nvidia, .other:
+                // NVIDIA without nvidia-smi (e.g. nouveau) or other real DRM device
+                devices.append(GPUDeviceMetrics(
+                    id: dev.slot,
+                    cardName: dev.cardName.isEmpty ? nil : dev.cardName,
+                    name: displayName,
+                    vendor: vendor,
+                    kind: vendor == .nvidia ? .discrete : .unknown,
+                    driver: dev.driver.isEmpty ? nil : dev.driver,
+                    telemetrySource: .freqOnly
+                ))
+            }
+        }
+
+        // Append any NVIDIA GPUs reported by nvidia-smi that were not matched to a DRM card
+        for nv in nvidiaRows {
+            let slot = nv.busID.isEmpty ? "nvidia-\(nv.index)" : nv.busID
+            if consumedNvidiaSlots.contains(slot) { continue }
+            devices.append(Self.buildNvidiaDevice(nv, cardName: nil))
+        }
+
+        return GPUSummary(devices: devices)
+    }
+
+    private nonisolated static func buildNvidiaDevice(_ nv: RawNvidiaRow, cardName: String?) -> GPUDeviceMetrics {
+        let id = nv.busID.isEmpty ? "nvidia-\(nv.index)" : nv.busID
+        let memUsed = nv.memUsedMiB.map { UInt64(max(0, $0) * 1024.0 * 1024.0) }
+        let memTotal = nv.memTotalMiB.map { UInt64(max(0, $0) * 1024.0 * 1024.0) }
+        let name = nv.name.isEmpty ? "NVIDIA GPU #\(nv.index)" : nv.name
+        return GPUDeviceMetrics(
+            id: id,
+            cardName: cardName,
+            name: name,
+            vendor: .nvidia,
+            kind: .discrete,
+            driver: "nvidia",
+            utilizationPercent: nv.gpuUtilPercent.map { clampPercent($0) },
+            engines: [],
+            memoryUsedBytes: memUsed,
+            memoryTotalBytes: memTotal,
+            memoryIsShared: false,
+            temperatureCelsius: nv.tempC,
+            powerWatts: nv.powerW,
+            clockMHz: nv.clockMHz,
+            maxClockMHz: nv.maxClockMHz,
+            telemetrySource: .nvidiaSmi
+        )
+    }
+
+    private nonisolated static func vendorFromHex(_ hex: String) -> GPUVendor {
+        switch hex.lowercased() {
+        case "0x8086": return .intel
+        case "0x1002": return .amd
+        case "0x10de": return .nvidia
+        default: return .other
+        }
+    }
+
+    private nonisolated static func normalizeGPUDisplayName(
+        rawName: String,
+        vendor: GPUVendor,
+        driver: String,
+        deviceHex: String
+    ) -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let suffix = driver.isEmpty ? deviceHex : (deviceHex.isEmpty ? driver : "\(driver) · \(deviceHex)")
+            return suffix.isEmpty ? "\(vendor.displayName) GPU" : "\(vendor.displayName) GPU (\(suffix))"
+        }
+
+        // Strip trailing "(rev xx)"
+        var cleaned = trimmed
+        if let revRange = cleaned.range(of: " (rev ", options: .backwards) {
+            cleaned = String(cleaned[..<revRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Prefer concise bracketed marketing name when present (e.g. "Intel Corporation Alder Lake-S GT1 [UHD Graphics 730]")
+        if let open = cleaned.lastIndex(of: "["),
+           let close = cleaned.lastIndex(of: "]"),
+           open < close {
+            let inner = String(cleaned[cleaned.index(after: open)..<close])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty,
+               inner.lowercased() != "amd/ati",
+               !inner.contains(":") {
+                let prefix = vendor == .other ? "" : "\(vendor.displayName) "
+                if inner.lowercased().hasPrefix(vendor.displayName.lowercased()) {
+                    return inner
+                }
+                return "\(prefix)\(inner)"
+            }
+        }
+
+        cleaned = cleaned
+            .replacingOccurrences(of: "Intel Corporation ", with: "Intel ")
+            .replacingOccurrences(of: "Advanced Micro Devices, Inc. [AMD/ATI] ", with: "AMD ")
+            .replacingOccurrences(of: "NVIDIA Corporation ", with: "NVIDIA ")
+        return cleaned
+    }
+
+    private nonisolated static func classifyIntelKind(name: String, rawName: String, slot: String) -> GPUKind {
+        let combined = (name + " " + rawName).lowercased()
+        let discreteKeywords = ["arc a", "arc b", "flex ", "data center gpu", "dg1", "dg2", "battlemage", "alchemist"]
+        if discreteKeywords.contains(where: { combined.contains($0) }) {
+            return .discrete
+        }
+        return .integrated
+    }
+
+    private nonisolated static func classifyAmdKind(
+        name: String,
+        rawName: String,
+        vramTotal: UInt64?,
+        gttTotal: UInt64?
+    ) -> GPUKind {
+        let combined = (name + " " + rawName).lowercased()
+        let discreteKeywords = ["radeon rx", "radeon pro", "instinct", "firepro", "navi "]
+        if discreteKeywords.contains(where: { combined.contains($0) }) {
+            return .discrete
+        }
+        let integratedKeywords = ["apu", "phoenix", "renoir", "cezanne", "raphael", "rembrandt", "barcelo", "picasso", "lucienne", "strix", "hawk point", "granite ridge", "mendocino", "vangogh"]
+        if integratedKeywords.contains(where: { combined.contains($0) }) {
+            return .integrated
+        }
+        if combined.contains("radeon graphics") {
+            return .integrated
+        }
+        if let vram = vramTotal, vram > 0, vram <= 1024 * 1024 * 1024, let gtt = gttTotal, gtt > vram {
+            return .integrated
+        }
+        return .discrete
+    }
+
+    private nonisolated static func parseIntelGpuTopCSV(
+        header: String,
+        row: String
+    ) -> (engines: [GPUEngineMetric], maxUtil: Double?, actFreq: Double?, powerW: Double?)? {
+        let headers = header.split(separator: ",", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let values = row.split(separator: ",", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard headers.count >= 4, values.count >= 4 else { return nil }
+
+        var actFreq: Double?
+        var powerW: Double?
+        var rc6Pct: Double?
+        var rcsPct: Double?
+        var vcsPct: Double?
+        var vecsPct: Double?
+        var bcsPct: Double?
+        var ccsPct: Double?
+
+        let limit = min(headers.count, values.count)
+        for i in 0..<limit {
+            let h = headers[i]
+            guard let v = parseOptionalDouble(values[i]) else { continue }
+            if h == "freq mhz act" || (h.contains("freq") && h.contains("act")) {
+                actFreq = v
+            } else if h == "power w gpu" || (h.contains("power") && h.contains("gpu")) {
+                powerW = v
+            } else if h == "rc6 %" || h.hasPrefix("rc6") {
+                rc6Pct = clampPercent(v)
+            } else if h == "rcs %" || h.hasPrefix("render/3d") && h.hasSuffix("%") {
+                rcsPct = max(rcsPct ?? 0, clampPercent(v))
+            } else if (h.hasPrefix("vcs") || h.hasPrefix("video")) && !h.hasPrefix("vecs") && !h.contains("enhance") && h.hasSuffix("%") {
+                vcsPct = max(vcsPct ?? 0, clampPercent(v))
+            } else if (h.hasPrefix("vecs") || h.contains("videoenhance")) && h.hasSuffix("%") {
+                vecsPct = max(vecsPct ?? 0, clampPercent(v))
+            } else if (h.hasPrefix("bcs") || h.hasPrefix("blitter")) && h.hasSuffix("%") {
+                bcsPct = max(bcsPct ?? 0, clampPercent(v))
+            } else if (h.hasPrefix("ccs") || h.hasPrefix("compute")) && h.hasSuffix("%") {
+                ccsPct = max(ccsPct ?? 0, clampPercent(v))
+            }
+        }
+
+        var engines: [GPUEngineMetric] = []
+        if let r = rcsPct {
+            engines.append(GPUEngineMetric(id: "rcs", name: "3D / Render", utilizationPercent: r))
+        }
+        if let v = vcsPct {
+            engines.append(GPUEngineMetric(id: "vcs", name: "视频编解码", utilizationPercent: v))
+        }
+        if let ve = vecsPct, ve >= 0.1 {
+            engines.append(GPUEngineMetric(id: "vecs", name: "视频增强", utilizationPercent: ve))
+        }
+        if let b = bcsPct, b >= 0.1 {
+            engines.append(GPUEngineMetric(id: "bcs", name: "拷贝", utilizationPercent: b))
+        }
+        if let c = ccsPct, c >= 0.1 {
+            engines.append(GPUEngineMetric(id: "ccs", name: "计算", utilizationPercent: c))
+        }
+
+        let engineMax = engines.map(\.utilizationPercent).max()
+        let maxUtil = engineMax ?? rc6Pct.map { clampPercent(100.0 - $0) }
+        return (engines: engines, maxUtil: maxUtil, actFreq: actFreq, powerW: powerW)
     }
 }

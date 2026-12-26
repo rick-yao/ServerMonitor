@@ -566,7 +566,31 @@ enum PreviewFixtures {
                 blockedThreads: 2 + (tick % 2)
             ),
             topProcesses: processes,
-            containers: containers
+            containers: containers,
+            gpus: GPUSummary(devices: [
+                GPUDeviceMetrics(
+                    id: "0000:00:02.0",
+                    cardName: "card0",
+                    name: "Intel UHD Graphics 730",
+                    vendor: .intel,
+                    kind: .integrated,
+                    driver: "i915",
+                    sriovVFCount: 7,
+                    utilizationPercent: clamp(34.0 + wave * 22.0 + ripple * 8.0, min: 4, max: 88),
+                    engines: [
+                        GPUEngineMetric(id: "rcs", name: "3D / Render", utilizationPercent: clamp(24.0 + wave * 18.0, min: 2, max: 78)),
+                        GPUEngineMetric(id: "vcs", name: "视频编解码", utilizationPercent: clamp(34.0 + wave * 22.0 + ripple * 8.0, min: 4, max: 88))
+                    ],
+                    memoryUsedBytes: UInt64(384 * 1024 * 1024),
+                    memoryTotalBytes: nil,
+                    memoryIsShared: true,
+                    temperatureCelsius: nil,
+                    powerWatts: clamp(2.1 + wave * 1.4, min: 0.4, max: 6.5),
+                    clockMHz: clamp(950 + wave * 350, min: 300, max: 1450),
+                    maxClockMHz: 1450,
+                    telemetrySource: .intelGpuTop
+                )
+            ])
         )
     }
 

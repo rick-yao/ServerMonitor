@@ -29,6 +29,7 @@ enum CollectorFrameMarkers {
     static let vnstat = "---VNSTAT---"
     static let containers = "---CONTAINERS---"
     static let containerStats = "---CONTAINER_STATS---"
+    static let gpu = "---GPU---"
 }
 
 /// Generates a POSIX `sh` streaming collector script for remote Debian/Ubuntu Linux servers.
@@ -83,16 +84,31 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         TAB=$(printf '\\t')
         C_STATS_FILE=""
         C_STATS_PID=""
+        IGT_SLOT=""
+        IGT_FILE=""
+        IGT_PID=""
+        IGT_TICKS=0
+        SM_CLEANED=0
         sm_cleanup() {
+          if [ "$SM_CLEANED" = "1" ]; then
+            return 0
+          fi
+          SM_CLEANED=1
           if [ -n "$C_STATS_PID" ]; then
             kill "$C_STATS_PID" 2>/dev/null || true
           fi
           if [ -n "$C_STATS_FILE" ]; then
             rm -f "$C_STATS_FILE" "${C_STATS_FILE}.tmp" 2>/dev/null || true
           fi
+          if [ -n "$IGT_PID" ]; then
+            kill "$IGT_PID" 2>/dev/null || true
+          fi
+          if [ -n "$IGT_FILE" ]; then
+            rm -f "$IGT_FILE" 2>/dev/null || true
+          fi
           exit 0
         }
-        trap sm_cleanup INT TERM HUP
+        trap sm_cleanup EXIT INT TERM HUP PIPE
 
         INTERVAL=\(clampedInterval)
         DF_ELAPSED=10
@@ -119,6 +135,83 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         if [ -n "$CONTAINER_RT" ]; then
           C_STATS_FILE=$(mktemp /tmp/sm_cstats.XXXXXX 2>/dev/null || printf '/tmp/sm_cstats.%s' "$$")
           rm -f "$C_STATS_FILE" 2>/dev/null || true
+        fi
+
+        # Static GPU discovery (Intel iGPU/dGPU, AMD APU/dGPU, NVIDIA dGPU; skips virtual VGA & SR-IOV host VFs)
+        if command -v nvidia-smi >/dev/null 2>&1; then
+          GPU_HAS_NVIDIA=1
+        else
+          GPU_HAS_NVIDIA=0
+        fi
+        if command -v lspci >/dev/null 2>&1; then
+          HAS_LSPCI=1
+        else
+          HAS_LSPCI=0
+        fi
+        GPU_DRM_LIST=""
+        for c in /sys/class/drm/card[0-9]*; do
+          [ -d "$c/device" ] || continue
+          case "$c" in *-*) continue ;; esac
+          # Skip SR-IOV virtual functions on host when physical function is present
+          if [ -L "$c/device/physfn" ]; then
+            continue
+          fi
+          gv=$(cat "$c/device/vendor" 2>/dev/null | tr 'A-Z' 'a-z')
+          gd=$(cat "$c/device/device" 2>/dev/null | tr 'A-Z' 'a-z')
+          case "$gv" in
+            ""|0x1af4|0x1234|0x15ad|0x1013|0x1b36|0x5333|0x102b|0x1414)
+              continue
+              ;;
+          esac
+          gcard=$(basename "$c")
+          gslot=$(basename "$(readlink -f "$c/device" 2>/dev/null)" 2>/dev/null)
+          gdrv=$(basename "$(readlink -f "$c/device/driver" 2>/dev/null)" 2>/dev/null)
+          [ -n "$gslot" ] || gslot="$gcard"
+          gvf=$(cat "$c/device/sriov_numvfs" 2>/dev/null || echo 0)
+          gname=""
+          if [ "$HAS_LSPCI" = "1" ] && [ -n "$gslot" ]; then
+            gname=$(lspci -s "$gslot" 2>/dev/null | sed 's/^[^ ]* [^:]*: //' | tr '\\r\\n\\t' '   ')
+          fi
+          entry="${gslot}${TAB}${gcard}${TAB}${gv}${TAB}${gd}${TAB}${gdrv}${TAB}${gvf}${TAB}${gname}"
+          if [ -z "$GPU_DRM_LIST" ]; then
+            GPU_DRM_LIST="$entry"
+          else
+            GPU_DRM_LIST="${GPU_DRM_LIST}
+        ${entry}"
+          fi
+          # Optional intel_gpu_top enrichment when installed & PMU is available (zero dependency when absent)
+          if [ "$gv" = "0x8086" ] && [ -z "$IGT_SLOT" ] && command -v intel_gpu_top >/dev/null 2>&1; then
+            if [ -d /sys/bus/event_source/devices/i915 ] || [ -d /sys/bus/event_source/devices/xe ]; then
+              IGT_SLOT="$gslot"
+            fi
+          fi
+        done
+
+        sm_start_igt() {
+          if [ -n "$IGT_PID" ]; then
+            kill "$IGT_PID" 2>/dev/null || true
+            IGT_PID=""
+          fi
+          if [ -n "$IGT_SLOT" ]; then
+            if [ -z "$IGT_FILE" ]; then
+              IGT_FILE=$(mktemp /tmp/sm_igt.XXXXXX 2>/dev/null || printf '/tmp/sm_igt.%s' "$$")
+            fi
+            : > "$IGT_FILE" 2>/dev/null || true
+            IGT_MS=$((INTERVAL * 1000))
+            [ "$IGT_MS" -lt 1000 ] && IGT_MS=1000
+            IGT_MAX_SEC=$((INTERVAL * 320))
+            [ "$IGT_MAX_SEC" -lt 600 ] && IGT_MAX_SEC=600
+            if command -v timeout >/dev/null 2>&1; then
+              timeout "$IGT_MAX_SEC" intel_gpu_top -d "pci:slot=${IGT_SLOT}" -c -s "$IGT_MS" -o "$IGT_FILE" >/dev/null 2>&1 &
+            else
+              intel_gpu_top -d "pci:slot=${IGT_SLOT}" -c -s "$IGT_MS" -o "$IGT_FILE" >/dev/null 2>&1 &
+            fi
+            IGT_PID=$!
+            IGT_TICKS=0
+          fi
+        }
+        if [ -n "$IGT_SLOT" ]; then
+          sm_start_igt
         fi
 
         printf '%s\\n' '\(staticBeginMarker)'
@@ -166,7 +259,7 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         printf '%s\\n' '\(staticEndMarker)' || sm_cleanup
 
         while :; do
-          printf '%s\\n' '\(frameBeginMarker)' || exit 0
+          printf '%s\\n' '\(frameBeginMarker)' || sm_cleanup
 
           awk '
             FNR == 1 {
@@ -258,6 +351,115 @@ struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
               fi
             fi
             C_STATS_ELAPSED=$((C_STATS_ELAPSED + INTERVAL))
+          fi
+
+          if [ -n "$GPU_DRM_LIST" ] || [ "$GPU_HAS_NVIDIA" = "1" ]; then
+            printf '%s\\n' '\(CollectorFrameMarkers.gpu)'
+            GPU_TIME_MS=$(date +%s%3N 2>/dev/null)
+            case "$GPU_TIME_MS" in
+              *[!0-9]*|"") GPU_TIME_MS=$(awk '{printf "%.0f", $1 * 1000}' /proc/uptime 2>/dev/null || echo 0) ;;
+            esac
+            printf 'TIME_MS=%s\\n' "$GPU_TIME_MS"
+
+            NEED_FDINFO=0
+            if [ -n "$GPU_DRM_LIST" ]; then
+              printf '%s\\n' "$GPU_DRM_LIST" | while IFS="$TAB" read -r gslot gcard gv gd gdrv gvf gname; do
+                [ -n "$gslot" ] || continue
+                printf 'DEV%s%s%s%s%s%s%s%s%s%s%s%s%s%s\\n' "$TAB" "$gslot" "$TAB" "$gcard" "$TAB" "$gv" "$TAB" "$gd" "$TAB" "$gdrv" "$TAB" "$gvf" "$TAB" "$gname"
+                cpath="/sys/class/drm/$gcard"
+                if [ "$gv" = "0x8086" ]; then
+                  g_act=$(cat "$cpath/gt_act_freq_mhz" "$cpath/gt/gt0/rps_act_freq_mhz" "$cpath/device/tile0/gt0/freq0/act_freq" 2>/dev/null | head -n 1)
+                  g_cur=$(cat "$cpath/gt_cur_freq_mhz" "$cpath/gt/gt0/rps_cur_freq_mhz" "$cpath/device/tile0/gt0/freq0/cur_freq" 2>/dev/null | head -n 1)
+                  g_max=$(cat "$cpath/gt_max_freq_mhz" "$cpath/gt/gt0/rps_max_freq_mhz" "$cpath/gt_RP0_freq_mhz" "$cpath/device/tile0/gt0/freq0/max_freq" 2>/dev/null | head -n 1)
+                  g_rc6=$(cat "$cpath/gt/gt0/rc6_residency_ms" "$cpath/power/rc6_residency_ms" "$cpath/device/tile0/gt0/gtidle/idle_residency_ms" 2>/dev/null | head -n 1)
+                  g_temp=$(cat "$cpath/device/hwmon"/hwmon*/temp1_input 2>/dev/null | head -n 1)
+                  g_pwr=$(cat "$cpath/device/hwmon"/hwmon*/power1_average 2>/dev/null | head -n 1)
+                  printf 'INTEL_SYSFS%s%s%s%s%s%s%s%s%s%s%s%s%s%s\\n' "$TAB" "$gslot" "$TAB" "$g_act" "$TAB" "$g_cur" "$TAB" "$g_max" "$TAB" "$g_rc6" "$TAB" "$g_temp" "$TAB" "$g_pwr"
+                elif [ "$gv" = "0x1002" ]; then
+                  a_busy=$(cat "$cpath/device/gpu_busy_percent" 2>/dev/null | head -n 1)
+                  a_vu=$(cat "$cpath/device/mem_info_vram_used" 2>/dev/null | head -n 1)
+                  a_vt=$(cat "$cpath/device/mem_info_vram_total" 2>/dev/null | head -n 1)
+                  a_gu=$(cat "$cpath/device/mem_info_gtt_used" 2>/dev/null | head -n 1)
+                  a_gt=$(cat "$cpath/device/mem_info_gtt_total" 2>/dev/null | head -n 1)
+                  a_temp=$(cat "$cpath/device/hwmon"/hwmon*/temp1_input 2>/dev/null | head -n 1)
+                  a_pwr=$(cat "$cpath/device/hwmon"/hwmon*/power1_average 2>/dev/null | head -n 1)
+                  a_sclk=$(awk '/\\*/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$cpath/device/pp_dpm_sclk" 2>/dev/null)
+                  printf 'AMD_SYSFS%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\\n' "$TAB" "$gslot" "$TAB" "$a_busy" "$TAB" "$a_vu" "$TAB" "$a_vt" "$TAB" "$a_gu" "$TAB" "$a_gt" "$TAB" "$a_temp" "$TAB" "$a_pwr" "$TAB" "$a_sclk"
+                fi
+              done
+
+              IGT_GOT_ROW=0
+              if [ -n "$IGT_SLOT" ] && [ -n "$IGT_FILE" ] && [ -s "$IGT_FILE" ]; then
+                IGT_LINES=$(wc -l < "$IGT_FILE" 2>/dev/null || echo 0)
+                if [ "$IGT_LINES" -ge 2 ]; then
+                  IGT_HDR_LINE=$(head -n 1 "$IGT_FILE" 2>/dev/null)
+                  IGT_ROW_LINE=$(tail -n 1 "$IGT_FILE" 2>/dev/null)
+                  if [ -n "$IGT_HDR_LINE" ] && [ -n "$IGT_ROW_LINE" ]; then
+                    printf 'IGT_HDR%s%s%s%s\\n' "$TAB" "$IGT_SLOT" "$TAB" "$IGT_HDR_LINE"
+                    printf 'IGT_ROW%s%s%s%s\\n' "$TAB" "$IGT_SLOT" "$TAB" "$IGT_ROW_LINE"
+                    IGT_GOT_ROW=1
+                  fi
+                fi
+                IGT_TICKS=$((IGT_TICKS + 1))
+                if [ "$IGT_TICKS" -ge 300 ]; then
+                  sm_start_igt
+                fi
+              fi
+
+              if [ "$IGT_GOT_ROW" = "0" ]; then
+                NEED_FDINFO=1
+              fi
+            fi
+
+            if [ "$NEED_FDINFO" = "1" ]; then
+              DRM_FDINFOS=$(find /proc -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname '/dev/dri/*' 2>/dev/null | sed 's|/fd/|/fdinfo/|')
+              if [ -n "$DRM_FDINFOS" ]; then
+                for f in $DRM_FDINFOS; do
+                  [ -r "$f" ] || continue
+                  printf '===FD===\\n'
+                  cat "$f" 2>/dev/null || true
+                done | awk -v tab="$TAB" '
+                  function to_bytes(val, unit,    u) {
+                    u = tolower(unit)
+                    if (u == "kib") return val * 1024
+                    if (u == "mib") return val * 1048576
+                    if (u == "gib") return val * 1073741824
+                    if (u == "kb") return val * 1000
+                    if (u == "mb") return val * 1000000
+                    if (u == "gb") return val * 1000000000
+                    return val
+                  }
+                  function flush_file(    key) {
+                    if (pdev != "" && cid != "") {
+                      key = pdev "|" cid
+                      if (!(key in seen)) {
+                        seen[key] = 1
+                        printf "FDINFO%s%s%s%s%s%.0f%s%.0f%s%.0f%s%.0f%s%.0f%s%.0f\\n", tab, pdev, tab, cid, tab, r, tab, v, tab, ve, tab, cp, tab, cm, tab, mem
+                      }
+                    }
+                  }
+                  $0 == "===FD===" { flush_file(); pdev=""; cid=""; r=0; v=0; ve=0; cp=0; cm=0; mem=0; next }
+                  /^drm-pdev:/ { pdev=$2; next }
+                  /^drm-client-id:/ { cid=$2; next }
+                  /^drm-engine-(render|rcs):/ { r += $2; next }
+                  /^drm-engine-(video|vcs):/ { v += $2; next }
+                  /^drm-engine-(video-enhance|vecs):/ { ve += $2; next }
+                  /^drm-engine-(copy|bcs):/ { cp += $2; next }
+                  /^drm-engine-(compute|ccs):/ { cm += $2; next }
+                  /^drm-resident-(system|local|memory|vram)/ { mem += to_bytes($2, $3); next }
+                  END { flush_file() }
+                ' 2>/dev/null || true
+              fi
+            fi
+
+            if [ "$GPU_HAS_NVIDIA" = "1" ]; then
+              nvidia-smi --query-gpu=index,pci.bus_id,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.max.gr --format=csv,noheader,nounits 2>/dev/null | awk -v tab="$TAB" -F',' '
+                NF >= 10 {
+                  for (i = 1; i <= 10; i++) gsub(/^[ \\t]+|[ \\t]+$/, "", $i)
+                  printf "NVIDIA%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\\n", tab, $1, tab, $2, tab, $3, tab, $4, tab, $5, tab, $6, tab, $7, tab, $8, tab, $9, tab, $10
+                }
+              ' || true
+            fi
           fi
 
           printf '%s\\n' '\(frameEndMarker)' || sm_cleanup

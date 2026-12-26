@@ -624,6 +624,160 @@ struct ContainerSummary: Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - GPU Monitoring Models (iGPU & dGPU)
+
+/// GPU hardware vendor classification.
+enum GPUVendor: String, Codable, Hashable, Sendable {
+    case intel
+    case amd
+    case nvidia
+    case other
+
+    var displayName: String {
+        switch self {
+        case .intel: return "Intel"
+        case .amd: return "AMD"
+        case .nvidia: return "NVIDIA"
+        case .other: return "GPU"
+        }
+    }
+}
+
+/// Integrated GPU (核显) vs Discrete GPU (独显) classification.
+enum GPUKind: String, Codable, Hashable, Sendable {
+    case integrated
+    case discrete
+    case unknown
+
+    var displayLabel: String {
+        switch self {
+        case .integrated: return "核显"
+        case .discrete: return "独显"
+        case .unknown: return "GPU"
+        }
+    }
+}
+
+/// Telemetry source used to collect live GPU utilization on the remote Linux host.
+enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
+    case intelGpuTop
+    case drmFdinfo
+    case intelRc6
+    case amdSysfs
+    case nvidiaSmi
+    case freqOnly
+
+    var badgeLabel: String {
+        switch self {
+        case .intelGpuTop: return "PMU"
+        case .drmFdinfo: return "DRM"
+        case .intelRc6: return "RC6"
+        case .amdSysfs: return "Sysfs"
+        case .nvidiaSmi: return "NVML"
+        case .freqOnly: return "频率"
+        }
+    }
+}
+
+/// Per-engine GPU busy percentage (e.g., Intel Render/3D, Video QSV/VAAPI, Video Enhance, Copy, Compute).
+struct GPUEngineMetric: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var utilizationPercent: Double
+
+    init(id: String, name: String, utilizationPercent: Double) {
+        self.id = id
+        self.name = name
+        self.utilizationPercent = utilizationPercent
+    }
+}
+
+/// Real-time telemetry for a single detected GPU (integrated or discrete).
+struct GPUDeviceMetrics: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var cardName: String?
+    var name: String
+    var vendor: GPUVendor
+    var kind: GPUKind
+    var driver: String?
+    var sriovVFCount: Int?
+    var utilizationPercent: Double?
+    var engines: [GPUEngineMetric]
+    var memoryUsedBytes: UInt64?
+    var memoryTotalBytes: UInt64?
+    var memoryIsShared: Bool
+    var temperatureCelsius: Double?
+    var powerWatts: Double?
+    var clockMHz: Double?
+    var maxClockMHz: Double?
+    var telemetrySource: GPUTelemetrySource
+    var telemetryNote: String?
+
+    init(
+        id: String,
+        cardName: String? = nil,
+        name: String,
+        vendor: GPUVendor,
+        kind: GPUKind,
+        driver: String? = nil,
+        sriovVFCount: Int? = nil,
+        utilizationPercent: Double? = nil,
+        engines: [GPUEngineMetric] = [],
+        memoryUsedBytes: UInt64? = nil,
+        memoryTotalBytes: UInt64? = nil,
+        memoryIsShared: Bool = false,
+        temperatureCelsius: Double? = nil,
+        powerWatts: Double? = nil,
+        clockMHz: Double? = nil,
+        maxClockMHz: Double? = nil,
+        telemetrySource: GPUTelemetrySource = .freqOnly,
+        telemetryNote: String? = nil
+    ) {
+        self.id = id
+        self.cardName = cardName
+        self.name = name
+        self.vendor = vendor
+        self.kind = kind
+        self.driver = driver
+        self.sriovVFCount = sriovVFCount
+        self.utilizationPercent = utilizationPercent
+        self.engines = engines
+        self.memoryUsedBytes = memoryUsedBytes
+        self.memoryTotalBytes = memoryTotalBytes
+        self.memoryIsShared = memoryIsShared
+        self.temperatureCelsius = temperatureCelsius
+        self.powerWatts = powerWatts
+        self.clockMHz = clockMHz
+        self.maxClockMHz = maxClockMHz
+        self.telemetrySource = telemetrySource
+        self.telemetryNote = telemetryNote
+    }
+
+    var memoryUsedPercent: Double? {
+        guard let used = memoryUsedBytes, let total = memoryTotalBytes, total > 0 else { return nil }
+        return min(100.0, max(0.0, (Double(used) / Double(total)) * 100.0))
+    }
+}
+
+/// Host-level GPU monitoring summary (empty when the host has no real GPU).
+struct GPUSummary: Codable, Hashable, Sendable {
+    var devices: [GPUDeviceMetrics]
+
+    init(devices: [GPUDeviceMetrics] = []) {
+        self.devices = devices
+    }
+
+    static let empty = GPUSummary(devices: [])
+
+    var hasGPU: Bool {
+        !devices.isEmpty
+    }
+
+    var maxUtilizationPercent: Double? {
+        devices.compactMap(\.utilizationPercent).max()
+    }
+}
+
 // MARK: - Metric Snapshot & Compact Time-Series Point
 
 /// Complete point-in-time metric snapshot for one server.
@@ -639,6 +793,7 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
     var processSummary: ProcessThreadSummary
     var topProcesses: [ProcessEntry]
     var containers: ContainerSummary
+    var gpus: GPUSummary
 
     init(
         timestamp: Date = Date(),
@@ -651,7 +806,8 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
         diskIO: DiskIOMetrics,
         processSummary: ProcessThreadSummary,
         topProcesses: [ProcessEntry],
-        containers: ContainerSummary = .unavailable
+        containers: ContainerSummary = .unavailable,
+        gpus: GPUSummary = .empty
     ) {
         self.timestamp = timestamp
         self.uptimeSeconds = uptimeSeconds
@@ -664,6 +820,7 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
         self.processSummary = processSummary
         self.topProcesses = topProcesses
         self.containers = containers
+        self.gpus = gpus
     }
 
     func filteredDiskMounts(showAll: Bool) -> [DiskMountMetrics] {
@@ -687,12 +844,13 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
             netRxBytesPerSec: network.totalRxBytesPerSec(includeVirtual: includeVirtualNetwork),
             netTxBytesPerSec: network.totalTxBytesPerSec(includeVirtual: includeVirtualNetwork),
             diskReadBytesPerSec: diskIO.readBytesPerSec,
-            diskWriteBytesPerSec: diskIO.writeBytesPerSec
+            diskWriteBytesPerSec: diskIO.writeBytesPerSec,
+            gpuUtilPercent: gpus.maxUtilizationPercent
         )
     }
 }
 
-/// Compact scalar-only sample stored in the 15-minute in-memory `RingBuffer` (~104-112 bytes).
+/// Compact scalar-only sample stored in the 15-minute in-memory `RingBuffer` (~120 bytes).
 struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
     var id: Date { timestamp }
     let timestamp: Date
@@ -708,6 +866,7 @@ struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
     let netTxBytesPerSec: Double
     let diskReadBytesPerSec: Double
     let diskWriteBytesPerSec: Double
+    let gpuUtilPercent: Double?
 
     init(
         timestamp: Date,
@@ -722,7 +881,8 @@ struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
         netRxBytesPerSec: Double,
         netTxBytesPerSec: Double,
         diskReadBytesPerSec: Double,
-        diskWriteBytesPerSec: Double
+        diskWriteBytesPerSec: Double,
+        gpuUtilPercent: Double? = nil
     ) {
         self.timestamp = timestamp
         self.cpuTotal = cpuTotal
@@ -737,6 +897,7 @@ struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
         self.netTxBytesPerSec = netTxBytesPerSec
         self.diskReadBytesPerSec = diskReadBytesPerSec
         self.diskWriteBytesPerSec = diskWriteBytesPerSec
+        self.gpuUtilPercent = gpuUtilPercent
     }
 }
 
