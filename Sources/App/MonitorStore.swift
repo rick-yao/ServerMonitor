@@ -68,6 +68,7 @@ final class MonitorStore {
     @ObservationIgnored private let initialDemoSelectIndex: Int?
     @ObservationIgnored private var isMainWindowVisible: Bool = true
     @ObservationIgnored private var isSystemSleeping: Bool = false
+    @ObservationIgnored var onPersistedServersDidChange: (() -> Void)?
 
     init(
         services: MonitorServices = .stub,
@@ -659,8 +660,207 @@ final class MonitorStore {
         guard !settings.demoModeEnabled else { return }
         do {
             try services.configStore.saveServers(servers.map(\.config))
+            onPersistedServersDidChange?()
         } catch {
             lastErrorMessage = "保存服务器列表失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Dual-Process Synchronization
+
+    /// Pauses all local SSH sessions while the dedicated UI process owns live monitoring
+    /// so servers never receive duplicate SSH connections.
+    func pauseAllSessionsForExternalUI() {
+        isMainWindowVisible = false
+        stopDemoTicker()
+        for session in activeSessions.values {
+            Task {
+                await session.pause()
+            }
+        }
+    }
+
+    /// Resumes lightweight pinned-server monitoring in the resident agent process after the UI process exits.
+    func resumeBackgroundPinnedSessionIfNeeded() {
+        isMainWindowVisible = false
+        reloadFromExternalChange(isExternalUIActive: false)
+        guard !isSystemSleeping else { return }
+
+        let keepPinnedAlive = settings.showMenuBarIcon
+            && (settings.pinnedMenuBarMetric != .iconOnly || explicitlyPinnedServer != nil)
+
+        if settings.demoModeEnabled {
+            if keepPinnedAlive {
+                restartDemoTicker()
+            } else {
+                stopDemoTicker()
+            }
+            return
+        }
+
+        let pinnedID = keepPinnedAlive ? pinnedMenuBarServer?.id : nil
+        for server in servers {
+            if server.id == pinnedID, server.config.isEnabled {
+                if let session = activeSessions[server.id] {
+                    Task { await session.resume() }
+                } else {
+                    connectServer(id: server.id)
+                }
+            } else if let session = activeSessions[server.id] {
+                Task { await session.pause() }
+            }
+        }
+    }
+
+    /// Reloads persisted settings and server configs modified by the sibling process.
+    func reloadFromExternalChange(isExternalUIActive: Bool) {
+        let wasDemo = settings.demoModeEnabled
+        let oldInterval = settings.refreshInterval
+        let oldPinnedID = settings.pinnedMenuBarServerID
+
+        settings.reloadFromDefaults()
+
+        if settings.demoModeEnabled != wasDemo {
+            if settings.demoModeEnabled {
+                disconnectAll()
+                activateDemoMode(applyInitialSelection: false)
+                if isExternalUIActive || !isMainWindowVisible {
+                    let keepPinnedAlive = settings.showMenuBarIcon
+                        && (settings.pinnedMenuBarMetric != .iconOnly || explicitlyPinnedServer != nil)
+                    if isExternalUIActive || !keepPinnedAlive {
+                        stopDemoTicker()
+                    }
+                }
+            } else {
+                stopDemoTicker()
+                servers = []
+                serverByID.removeAll()
+                loadPersistedServers()
+                if !isExternalUIActive && isMainWindowVisible {
+                    connectAllEnabled()
+                }
+            }
+            return
+        }
+
+        if !settings.demoModeEnabled {
+            if let diskConfigs = try? services.configStore.loadServers() {
+                let existingMap = serverByID
+                let newIDs = Set(diskConfigs.map(\.id))
+
+                for oldID in Array(activeSessions.keys) where !newIDs.contains(oldID) {
+                    stopSession(for: oldID)
+                }
+
+                var updatedServers: [ServerRuntimeState] = []
+                updatedServers.reserveCapacity(diskConfigs.count)
+                for cfg in diskConfigs {
+                    if let existing = existingMap[cfg.id] {
+                        let oldCfg = existing.config
+                        existing.config = cfg
+                        updatedServers.append(existing)
+
+                        let connChanged =
+                            oldCfg.host != cfg.host ||
+                            oldCfg.port != cfg.port ||
+                            oldCfg.username != cfg.username ||
+                            oldCfg.authMethod != cfg.authMethod ||
+                            oldCfg.proxyJump != cfg.proxyJump ||
+                            oldCfg.sshConfigAlias != cfg.sshConfigAlias ||
+                            oldCfg.isEnabled != cfg.isEnabled
+
+                        if connChanged && !isExternalUIActive {
+                            if cfg.isEnabled && (isMainWindowVisible || cfg.id == pinnedMenuBarServer?.id) {
+                                reconnectServer(id: cfg.id)
+                            } else if !cfg.isEnabled {
+                                disconnectServer(id: cfg.id)
+                            }
+                        }
+                    } else {
+                        let state = ServerRuntimeState(config: cfg)
+                        updatedServers.append(state)
+                        if !isExternalUIActive && cfg.isEnabled && isMainWindowVisible {
+                            connectServer(id: cfg.id)
+                        }
+                    }
+                }
+                servers = updatedServers
+                rebuildServerIndex()
+            }
+        }
+
+        if settings.refreshInterval != oldInterval {
+            let interval = settings.refreshInterval
+            for session in activeSessions.values {
+                Task { await session.updateInterval(interval) }
+            }
+        }
+
+        if !isExternalUIActive && !isMainWindowVisible && !settings.demoModeEnabled && settings.pinnedMenuBarServerID != oldPinnedID {
+            let keepPinnedAlive = settings.showMenuBarIcon
+                && (settings.pinnedMenuBarMetric != .iconOnly || explicitlyPinnedServer != nil)
+            let pinnedID = keepPinnedAlive ? pinnedMenuBarServer?.id : nil
+            for server in servers {
+                if server.id == pinnedID, server.config.isEnabled {
+                    if let session = activeSessions[server.id] {
+                        Task { await session.resume() }
+                    } else {
+                        connectServer(id: server.id)
+                    }
+                } else if let session = activeSessions[server.id] {
+                    Task { await session.pause() }
+                }
+            }
+        }
+    }
+
+    func exportLiveSnapshot() -> IPCProcessLiveSnapshot {
+        let items = servers.map { server in
+            let statusKind: String
+            switch server.connectionState {
+            case .connected: statusKind = "connected"
+            case .connecting: statusKind = "connecting"
+            case .reconnecting: statusKind = "reconnecting"
+            case .awaitingHostKey: statusKind = "awaitingHostKey"
+            case .failed: statusKind = "failed"
+            case .disconnected: statusKind = "disconnected"
+            }
+            return IPCProcessLiveSnapshot.ServerItem(
+                id: server.id,
+                statusKind: statusKind,
+                statusLabel: server.connectionState.statusLabel,
+                errorDetail: server.connectionState.errorDetail,
+                staticInfo: server.staticInfo,
+                latestSnapshot: server.latestSnapshot
+            )
+        }
+        return IPCProcessLiveSnapshot(servers: items)
+    }
+
+    func applyExternalLiveSnapshot(_ payload: IPCProcessLiveSnapshot) {
+        for item in payload.servers {
+            guard let server = serverByID[item.id] ?? servers.first(where: { $0.id == item.id }) else {
+                continue
+            }
+            switch item.statusKind {
+            case "connected":
+                server.connectionState = .connected
+            case "connecting":
+                server.connectionState = .connecting
+            case "reconnecting":
+                server.connectionState = .reconnecting(attempt: 1, nextRetrySeconds: 2, lastError: item.errorDetail ?? "")
+            case "failed":
+                server.connectionState = .failed(item.errorDetail ?? item.statusLabel)
+            default:
+                server.connectionState = .disconnected
+            }
+            if let info = item.staticInfo {
+                server.staticInfo = info
+            }
+            if let snap = item.latestSnapshot {
+                server.latestSnapshot = snap
+                server.lastUpdated = snap.timestamp
+            }
         }
     }
 

@@ -112,21 +112,40 @@ final class AppSettings {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var isReloadingFromDefaults: Bool = false
+    @ObservationIgnored var onSettingsDidChange: (() -> Void)?
+
+    private func notifyDidChange() {
+        guard !isReloadingFromDefaults else { return }
+        onSettingsDidChange?()
+    }
 
     var refreshInterval: RefreshInterval {
-        didSet { defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval) }
+        didSet {
+            defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
+            notifyDidChange()
+        }
     }
 
     var speedUnit: SpeedUnit {
-        didSet { defaults.set(speedUnit.rawValue, forKey: Keys.speedUnit) }
+        didSet {
+            defaults.set(speedUnit.rawValue, forKey: Keys.speedUnit)
+            notifyDidChange()
+        }
     }
 
     var chartTimeRange: ChartTimeRange {
-        didSet { defaults.set(chartTimeRange.rawValue, forKey: Keys.chartTimeRange) }
+        didSet {
+            defaults.set(chartTimeRange.rawValue, forKey: Keys.chartTimeRange)
+            notifyDidChange()
+        }
     }
 
     var showMenuBarIcon: Bool {
-        didSet { defaults.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon) }
+        didSet {
+            defaults.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon)
+            notifyDidChange()
+        }
     }
 
     var pinnedMenuBarServerID: UUID? {
@@ -136,27 +155,43 @@ final class AppSettings {
             } else {
                 defaults.removeObject(forKey: Keys.pinnedMenuBarServerID)
             }
+            notifyDidChange()
         }
     }
 
     var pinnedMenuBarMetric: PinnedMenuBarMetric {
-        didSet { defaults.set(pinnedMenuBarMetric.rawValue, forKey: Keys.pinnedMenuBarMetric) }
+        didSet {
+            defaults.set(pinnedMenuBarMetric.rawValue, forKey: Keys.pinnedMenuBarMetric)
+            notifyDidChange()
+        }
     }
 
     var keepRunningOnWindowClose: Bool {
-        didSet { defaults.set(keepRunningOnWindowClose, forKey: Keys.keepRunningOnWindowClose) }
+        didSet {
+            defaults.set(keepRunningOnWindowClose, forKey: Keys.keepRunningOnWindowClose)
+            notifyDidChange()
+        }
     }
 
     var showVirtualNetworkInterfaces: Bool {
-        didSet { defaults.set(showVirtualNetworkInterfaces, forKey: Keys.showVirtualNetworkInterfaces) }
+        didSet {
+            defaults.set(showVirtualNetworkInterfaces, forKey: Keys.showVirtualNetworkInterfaces)
+            notifyDidChange()
+        }
     }
 
     var showAllDiskMounts: Bool {
-        didSet { defaults.set(showAllDiskMounts, forKey: Keys.showAllDiskMounts) }
+        didSet {
+            defaults.set(showAllDiskMounts, forKey: Keys.showAllDiskMounts)
+            notifyDidChange()
+        }
     }
 
     var demoModeEnabled: Bool {
-        didSet { defaults.set(demoModeEnabled, forKey: Keys.demoModeEnabled) }
+        didSet {
+            defaults.set(demoModeEnabled, forKey: Keys.demoModeEnabled)
+            notifyDidChange()
+        }
     }
 
     init(
@@ -208,5 +243,46 @@ final class AppSettings {
 
         let cliDemo = launchArguments.contains("--demo")
         self.demoModeEnabled = cliDemo || defaults.bool(forKey: Keys.demoModeEnabled)
+    }
+
+    /// Reloads preference values written by the sibling process without re-broadcasting change callbacks.
+    func reloadFromDefaults() {
+        isReloadingFromDefaults = true
+        defer { isReloadingFromDefaults = false }
+
+        defaults.synchronize()
+        let storedInterval = defaults.integer(forKey: Keys.refreshInterval)
+        let newInterval = RefreshInterval(rawValue: storedInterval) ?? .twoSeconds
+        if refreshInterval != newInterval { refreshInterval = newInterval }
+
+        let newUnit = defaults.string(forKey: Keys.speedUnit).flatMap(SpeedUnit.init(rawValue:)) ?? .bytesPerSec
+        if speedUnit != newUnit { speedUnit = newUnit }
+
+        let storedRange = defaults.integer(forKey: Keys.chartTimeRange)
+        let newRange = ChartTimeRange(rawValue: storedRange) ?? .fiveMinutes
+        if chartTimeRange != newRange { chartTimeRange = newRange }
+
+        let newShowMenuBar = defaults.object(forKey: Keys.showMenuBarIcon) != nil
+            ? defaults.bool(forKey: Keys.showMenuBarIcon) : true
+        if showMenuBarIcon != newShowMenuBar { showMenuBarIcon = newShowMenuBar }
+
+        let newPinnedID = defaults.string(forKey: Keys.pinnedMenuBarServerID).flatMap(UUID.init(uuidString:))
+        if pinnedMenuBarServerID != newPinnedID { pinnedMenuBarServerID = newPinnedID }
+
+        let newMetric = defaults.string(forKey: Keys.pinnedMenuBarMetric).flatMap(PinnedMenuBarMetric.init(rawValue:)) ?? .iconOnly
+        if pinnedMenuBarMetric != newMetric { pinnedMenuBarMetric = newMetric }
+
+        let newKeepRunning = defaults.object(forKey: Keys.keepRunningOnWindowClose) != nil
+            ? defaults.bool(forKey: Keys.keepRunningOnWindowClose) : true
+        if keepRunningOnWindowClose != newKeepRunning { keepRunningOnWindowClose = newKeepRunning }
+
+        let newShowVirtual = defaults.bool(forKey: Keys.showVirtualNetworkInterfaces)
+        if showVirtualNetworkInterfaces != newShowVirtual { showVirtualNetworkInterfaces = newShowVirtual }
+
+        let newShowMounts = defaults.bool(forKey: Keys.showAllDiskMounts)
+        if showAllDiskMounts != newShowMounts { showAllDiskMounts = newShowMounts }
+
+        let newDemo = defaults.bool(forKey: Keys.demoModeEnabled)
+        if demoModeEnabled != newDemo { demoModeEnabled = newDemo }
     }
 }

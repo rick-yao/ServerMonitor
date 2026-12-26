@@ -474,4 +474,50 @@ struct MonitorStoreTests {
         store.handleMainWindowDidShow()
         #expect(Set(factory.connectedServerIDs) == Set([s1.id, s2.id]))
     }
+
+    @Test("Dual-process live snapshot round-trip mirrors status and metrics into resident store")
+    @MainActor
+    func dualProcessLiveSnapshotSync() throws {
+        let suiteName = "test.servermonitor.ipc.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s1 = ServerConfig(name: "Prod", host: "10.0.0.10")
+        let uiServices = MonitorServices(
+            configStore: StubServerConfigStore(initialServers: [s1]),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory()
+        )
+        let agentServices = MonitorServices(
+            configStore: StubServerConfigStore(initialServers: [s1]),
+            keychainStore: StubKeychainStore(),
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory()
+        )
+
+        let uiStore = MonitorStore(services: uiServices, settings: AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"]))
+        let agentStore = MonitorStore(services: agentServices, settings: AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"]))
+        uiStore.bootstrap(startsHidden: false)
+        agentStore.bootstrap(startsHidden: true)
+        defer {
+            uiStore.terminateAllSessionsImmediately()
+            agentStore.terminateAllSessionsImmediately()
+        }
+
+        let sample = PreviewFixtures.makeDebianSnapshot(at: Date(), tick: 5)
+        uiStore.servers[0].connectionState = .connected
+        uiStore.servers[0].latestSnapshot = sample
+
+        let exported = uiStore.exportLiveSnapshot()
+        let data = try JSONEncoder().encode(exported)
+        let decoded = try JSONDecoder().decode(IPCProcessLiveSnapshot.self, from: data)
+
+        agentStore.applyExternalLiveSnapshot(decoded)
+        #expect(agentStore.servers[0].connectionState == .connected)
+        #expect(agentStore.servers[0].latestSnapshot?.containers.totalCount == sample.containers.totalCount)
+        #expect(agentStore.servers[0].latestSnapshot?.cpu.totalPercent == sample.cpu.totalPercent)
+    }
 }
