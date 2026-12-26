@@ -592,6 +592,10 @@ private struct MenuBarPinnedSpotlightCard: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
+
+                if snapshot.containers.hasRuntime {
+                    spotlightContainerSection(snapshot.containers)
+                }
             } else {
                 HStack(spacing: 6) {
                     Text(server.connectionState.errorDetail ?? server.connectionState.statusLabel)
@@ -664,6 +668,124 @@ private struct MenuBarPinnedSpotlightCard: View {
         if percent >= 65 { return .orange }
         return .blue
     }
+
+    @ViewBuilder
+    private func spotlightContainerSection(_ summary: ContainerSummary) -> some View {
+        let runtimeName = summary.runtime?.displayName ?? "容器"
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "shippingbox")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text("容器（\(runtimeName)）")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 4)
+
+                switch summary.availability {
+                case .ok:
+                    HStack(spacing: 6) {
+                        if summary.abnormalCount > 0 {
+                            Text("异常 \(summary.abnormalCount)")
+                                .foregroundStyle(.orange)
+                        }
+                        Text("运行 \(summary.runningCount)/\(summary.totalCount)")
+                            .foregroundStyle(summary.runningCount > 0 ? .green : .secondary)
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                case .permissionDenied:
+                    Text("无权限访问")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                case .daemonStopped:
+                    Text("服务未运行")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                case .error:
+                    Text("采集异常")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                case .unavailable:
+                    EmptyView()
+                }
+            }
+
+            if summary.availability == .ok {
+                if summary.containers.isEmpty {
+                    Text("暂无容器")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    let sorted = sortedSpotlightContainers(summary.containers)
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(sorted) { container in
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(containerDotColor(container))
+                                        .frame(width: 5.5, height: 5.5)
+
+                                    Text(container.name)
+                                        .font(.caption2.weight(.medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+
+                                    Spacer(minLength: 4)
+
+                                    if container.state.isRunning {
+                                        if let cpu = container.cpuPercent, let mem = container.memoryUsedBytes {
+                                            Text("\(formatPercent(cpu, decimals: 1)) · \(formatBytes(mem))")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.secondary)
+                                                .monospacedDigit()
+                                                .lineLimit(1)
+                                        } else {
+                                            Text("运行中")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.green)
+                                        }
+                                    } else {
+                                        Text(container.state.label)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(container.state.isAbnormal ? .orange : .secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: min(96, CGFloat(sorted.count) * 18 + 2))
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private func sortedSpotlightContainers(_ list: [ContainerEntry]) -> [ContainerEntry] {
+        list.sorted { lhs, rhs in
+            let lRank = lhs.isUnhealthy || lhs.state == .restarting ? 0 : (lhs.state.isRunning ? 1 : 2)
+            let rRank = rhs.isUnhealthy || rhs.state == .restarting ? 0 : (rhs.state.isRunning ? 1 : 2)
+            if lRank != rRank { return lRank < rRank }
+            let lCpu = lhs.cpuPercent ?? -1
+            let rCpu = rhs.cpuPercent ?? -1
+            if lCpu != rCpu { return lCpu > rCpu }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private func containerDotColor(_ container: ContainerEntry) -> Color {
+        if container.isUnhealthy { return .red }
+        switch container.state {
+        case .running: return .green
+        case .paused: return .yellow
+        case .restarting: return .orange
+        case .dead: return .red
+        case .exited, .created, .unknown: return .secondary
+        }
+    }
 }
 
 // MARK: - Popover Server Row
@@ -718,6 +840,14 @@ private struct MenuBarServerRow: View {
                             let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
                             let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
                             HStack(spacing: 5) {
+                                if snapshot.containers.availability == .ok && snapshot.containers.totalCount > 0 {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "shippingbox")
+                                            .font(.system(size: 8.5))
+                                        Text("\(snapshot.containers.runningCount)/\(snapshot.containers.totalCount)")
+                                    }
+                                    .foregroundStyle(snapshot.containers.abnormalCount > 0 ? .orange : .secondary)
+                                }
                                 Text("↓\(MetricFormatters.formatSpeed(rx, unit: settings.speedUnit))")
                                     .foregroundStyle(.blue)
                                 Text("↑\(MetricFormatters.formatSpeed(tx, unit: settings.speedUnit))")
