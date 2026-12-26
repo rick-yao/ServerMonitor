@@ -2,34 +2,34 @@ import Foundation
 import Observation
 
 /// Global sampling interval in seconds.
-enum RefreshInterval: Int, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum RefreshInterval: Int, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case oneSecond = 1
     case twoSeconds = 2
     case fiveSeconds = 5
 
-    var id: Int { rawValue }
+    public var id: Int { rawValue }
 
-    var label: String {
+    public var label: String {
         "\(rawValue) 秒"
     }
 
-    var shortLabel: String {
+    public var shortLabel: String {
         "\(rawValue)s"
     }
 
-    var timeInterval: TimeInterval {
+    public var timeInterval: TimeInterval {
         TimeInterval(rawValue)
     }
 }
 
 /// Network speed display unit.
-enum SpeedUnit: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum SpeedUnit: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case bytesPerSec
     case bitsPerSec
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .bytesPerSec:
             return "字节（KB/s, MB/s）"
@@ -40,14 +40,14 @@ enum SpeedUnit: String, CaseIterable, Identifiable, Codable, Hashable, Sendable 
 }
 
 /// Time window displayed on in-memory ring-buffer trend charts.
-enum ChartTimeRange: Int, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum ChartTimeRange: Int, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case oneMinute = 60
     case fiveMinutes = 300
     case fifteenMinutes = 900
 
-    var id: Int { rawValue }
+    public var id: Int { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .oneMinute:
             return "1 分钟"
@@ -58,7 +58,7 @@ enum ChartTimeRange: Int, CaseIterable, Identifiable, Codable, Hashable, Sendabl
         }
     }
 
-    var shortLabel: String {
+    public var shortLabel: String {
         switch self {
         case .oneMinute:
             return "1m"
@@ -69,20 +69,20 @@ enum ChartTimeRange: Int, CaseIterable, Identifiable, Codable, Hashable, Sendabl
         }
     }
 
-    var seconds: TimeInterval {
+    public var seconds: TimeInterval {
         TimeInterval(rawValue)
     }
 }
 
 /// Metric rendered next to the menu bar icon.
-enum PinnedMenuBarMetric: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum PinnedMenuBarMetric: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case iconOnly
     case cpu
     case network
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .iconOnly:
             return "仅显示图标"
@@ -97,7 +97,7 @@ enum PinnedMenuBarMetric: String, CaseIterable, Identifiable, Codable, Hashable,
 /// User preferences persisted in `UserDefaults`.
 @Observable
 @MainActor
-final class AppSettings {
+public final class AppSettings {
     private enum Keys {
         static let refreshInterval = "sm.refreshInterval"
         static let speedUnit = "sm.speedUnit"
@@ -115,42 +115,42 @@ final class AppSettings {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var isReloadingFromDefaults: Bool = false
-    @ObservationIgnored var onSettingsDidChange: (() -> Void)?
+    @ObservationIgnored public var onSettingsDidChange: (() -> Void)?
 
     private func notifyDidChange() {
         guard !isReloadingFromDefaults else { return }
         onSettingsDidChange?()
     }
 
-    var refreshInterval: RefreshInterval {
+    public var refreshInterval: RefreshInterval {
         didSet {
             defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
             notifyDidChange()
         }
     }
 
-    var speedUnit: SpeedUnit {
+    public var speedUnit: SpeedUnit {
         didSet {
             defaults.set(speedUnit.rawValue, forKey: Keys.speedUnit)
             notifyDidChange()
         }
     }
 
-    var chartTimeRange: ChartTimeRange {
+    public var chartTimeRange: ChartTimeRange {
         didSet {
             defaults.set(chartTimeRange.rawValue, forKey: Keys.chartTimeRange)
             notifyDidChange()
         }
     }
 
-    var showMenuBarIcon: Bool {
+    public var showMenuBarIcon: Bool {
         didSet {
             defaults.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon)
             notifyDidChange()
         }
     }
 
-    var pinnedMenuBarServerID: UUID? {
+    public var pinnedMenuBarServerID: UUID? {
         didSet {
             if let id = pinnedMenuBarServerID {
                 defaults.set(id.uuidString, forKey: Keys.pinnedMenuBarServerID)
@@ -161,52 +161,52 @@ final class AppSettings {
         }
     }
 
-    var pinnedMenuBarMetric: PinnedMenuBarMetric {
+    public var pinnedMenuBarMetric: PinnedMenuBarMetric {
         didSet {
             defaults.set(pinnedMenuBarMetric.rawValue, forKey: Keys.pinnedMenuBarMetric)
             notifyDidChange()
         }
     }
 
-    var keepRunningOnWindowClose: Bool {
+    public var keepRunningOnWindowClose: Bool {
         didSet {
             defaults.set(keepRunningOnWindowClose, forKey: Keys.keepRunningOnWindowClose)
             notifyDidChange()
         }
     }
 
-    var showVirtualNetworkInterfaces: Bool {
+    public var showVirtualNetworkInterfaces: Bool {
         didSet {
             defaults.set(showVirtualNetworkInterfaces, forKey: Keys.showVirtualNetworkInterfaces)
             notifyDidChange()
         }
     }
 
-    var showAllDiskMounts: Bool {
+    public var showAllDiskMounts: Bool {
         didSet {
             defaults.set(showAllDiskMounts, forKey: Keys.showAllDiskMounts)
             notifyDidChange()
         }
     }
 
-    var monitorLocalHost: Bool {
+    public var monitorLocalHost: Bool {
         didSet {
             defaults.set(monitorLocalHost, forKey: Keys.monitorLocalHost)
             notifyDidChange()
         }
     }
 
-    static let defaultSidebarWidth: Double = 220
-    static let minSidebarWidth: Double = 180
-    static let maxSidebarWidth: Double = 420
+    public static let defaultSidebarWidth: Double = 220
+    public static let minSidebarWidth: Double = 180
+    public static let maxSidebarWidth: Double = 420
 
-    static func clampSidebarWidth(_ width: Double) -> Double {
+    public static func clampSidebarWidth(_ width: Double) -> Double {
         guard width.isFinite else { return defaultSidebarWidth }
         return min(maxSidebarWidth, max(minSidebarWidth, width.rounded()))
     }
 
     /// Persisted main window sidebar width (written directly to UserDefaults without triggering IPC).
-    var sidebarWidth: Double {
+    public var sidebarWidth: Double {
         didSet {
             let clamped = Self.clampSidebarWidth(sidebarWidth)
             if sidebarWidth != clamped {
@@ -217,14 +217,14 @@ final class AppSettings {
         }
     }
 
-    var demoModeEnabled: Bool {
+    public var demoModeEnabled: Bool {
         didSet {
             defaults.set(demoModeEnabled, forKey: Keys.demoModeEnabled)
             notifyDidChange()
         }
     }
 
-    init(
+    public init(
         defaults: UserDefaults = .standard,
         launchArguments: [String] = ProcessInfo.processInfo.arguments
     ) {
@@ -282,7 +282,7 @@ final class AppSettings {
     }
 
     /// Reloads preference values written by the sibling process without re-broadcasting change callbacks.
-    func reloadFromDefaults() {
+    public func reloadFromDefaults() {
         isReloadingFromDefaults = true
         defer { isReloadingFromDefaults = false }
 

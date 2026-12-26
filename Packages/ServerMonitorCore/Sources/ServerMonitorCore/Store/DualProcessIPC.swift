@@ -1,25 +1,26 @@
 import Foundation
 
+#if os(macOS)
 /// Lightweight IPC over `DistributedNotificationCenter` between the pure-AppKit resident
-/// menu-bar process and the on-demand SwiftUI Main/Settings UI process.
-enum DualProcessIPC {
-    static let openMainWindowNotification = Notification.Name("com.servermonitor.app.ipc.openMainWindow")
-    static let openSettingsNotification = Notification.Name("com.servermonitor.app.ipc.openSettings")
-    static let stateDidChangeNotification = Notification.Name("com.servermonitor.app.ipc.stateDidChange")
-    static let liveSnapshotNotification = Notification.Name("com.servermonitor.app.ipc.liveSnapshot")
-    static let reconnectAllNotification = Notification.Name("com.servermonitor.app.ipc.reconnectAll")
-    static let reconnectServerNotification = Notification.Name("com.servermonitor.app.ipc.reconnectServer")
-    static let quitAllNotification = Notification.Name("com.servermonitor.app.ipc.quitAll")
+/// menu-bar process and the on-demand SwiftUI Main/Settings UI process (macOS only).
+public enum DualProcessIPC {
+    public static let openMainWindowNotification = Notification.Name("com.servermonitor.app.ipc.openMainWindow")
+    public static let openSettingsNotification = Notification.Name("com.servermonitor.app.ipc.openSettings")
+    public static let stateDidChangeNotification = Notification.Name("com.servermonitor.app.ipc.stateDidChange")
+    public static let liveSnapshotNotification = Notification.Name("com.servermonitor.app.ipc.liveSnapshot")
+    public static let reconnectAllNotification = Notification.Name("com.servermonitor.app.ipc.reconnectAll")
+    public static let reconnectServerNotification = Notification.Name("com.servermonitor.app.ipc.reconnectServer")
+    public static let quitAllNotification = Notification.Name("com.servermonitor.app.ipc.quitAll")
 
-    static let senderPIDKey = "senderPID"
-    static let serverIDKey = "serverID"
-    static let payloadKey = "payload"
+    public static let senderPIDKey = "senderPID"
+    public static let serverIDKey = "serverID"
+    public static let payloadKey = "payload"
 
-    static var currentPID: Int32 {
+    public static var currentPID: Int32 {
         ProcessInfo.processInfo.processIdentifier
     }
 
-    static func isFromSelf(_ notification: Notification) -> Bool {
+    public static func isFromSelf(_ notification: Notification) -> Bool {
         if let pid = notification.userInfo?[senderPIDKey] as? Int32 {
             return pid == currentPID
         }
@@ -29,7 +30,7 @@ enum DualProcessIPC {
         return false
     }
 
-    static func post(_ name: Notification.Name, extraInfo: [String: Any] = [:]) {
+    public static func post(_ name: Notification.Name, extraInfo: [String: Any] = [:]) {
         var info: [String: Any] = extraInfo
         info[senderPIDKey] = currentPID
         DistributedNotificationCenter.default().postNotificationName(
@@ -40,7 +41,7 @@ enum DualProcessIPC {
         )
     }
 
-    static func postOpenMainWindow(selecting serverID: UUID? = nil) {
+    public static func postOpenMainWindow(selecting serverID: UUID? = nil) {
         var info: [String: Any] = [:]
         if let serverID {
             info[serverIDKey] = serverID.uuidString
@@ -48,27 +49,27 @@ enum DualProcessIPC {
         post(openMainWindowNotification, extraInfo: info)
     }
 
-    static func postOpenSettings() {
+    public static func postOpenSettings() {
         post(openSettingsNotification)
     }
 
-    static func postStateDidChange() {
+    public static func postStateDidChange() {
         post(stateDidChangeNotification)
     }
 
-    static func postReconnectAll() {
+    public static func postReconnectAll() {
         post(reconnectAllNotification)
     }
 
-    static func postReconnectServer(_ serverID: UUID) {
+    public static func postReconnectServer(_ serverID: UUID) {
         post(reconnectServerNotification, extraInfo: [serverIDKey: serverID.uuidString])
     }
 
-    static func postQuitAll() {
+    public static func postQuitAll() {
         post(quitAllNotification)
     }
 
-    static func postLiveSnapshot(_ snapshot: IPCProcessLiveSnapshot) {
+    public static func postLiveSnapshot(_ snapshot: IPCProcessLiveSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot),
               let json = String(data: data, encoding: .utf8) else {
             return
@@ -76,7 +77,7 @@ enum DualProcessIPC {
         post(liveSnapshotNotification, extraInfo: [payloadKey: json])
     }
 
-    static func decodeLiveSnapshot(from notification: Notification) -> IPCProcessLiveSnapshot? {
+    public static func decodeLiveSnapshot(from notification: Notification) -> IPCProcessLiveSnapshot? {
         guard let json = notification.userInfo?[payloadKey] as? String,
               let data = json.data(using: .utf8) else {
             return nil
@@ -84,22 +85,22 @@ enum DualProcessIPC {
         return try? JSONDecoder().decode(IPCProcessLiveSnapshot.self, from: data)
     }
 }
+#endif
 
-/// Compact serializable state pushed from the UI process to the resident menu-bar process
-/// while the Main Window is open, preventing duplicate SSH sessions.
-struct IPCProcessLiveSnapshot: Codable, Sendable {
-    struct ServerItem: Codable, Sendable {
-        let id: UUID
-        let statusKind: String
-        let statusLabel: String
-        let errorDetail: String?
-        let reconnectAttempt: Int?
-        let reconnectNextRetrySeconds: Int?
-        let hostKeyChallenge: HostKeyChallenge?
-        let staticInfo: StaticSystemInfo?
-        let latestSnapshot: MetricSnapshot?
+/// Compact serializable state pushed between processes (macOS menu bar agent <-> UI worker).
+public struct IPCProcessLiveSnapshot: Codable, Sendable {
+    public struct ServerItem: Codable, Sendable {
+        public let id: UUID
+        public let statusKind: String
+        public let statusLabel: String
+        public let errorDetail: String?
+        public let reconnectAttempt: Int?
+        public let reconnectNextRetrySeconds: Int?
+        public let hostKeyChallenge: HostKeyChallenge?
+        public let staticInfo: StaticSystemInfo?
+        public let latestSnapshot: MetricSnapshot?
 
-        init(
+        public init(
             id: UUID,
             statusKind: String,
             statusLabel: String,
@@ -122,5 +123,9 @@ struct IPCProcessLiveSnapshot: Codable, Sendable {
         }
     }
 
-    let servers: [ServerItem]
+    public let servers: [ServerItem]
+
+    public init(servers: [ServerItem]) {
+        self.servers = servers
+    }
 }

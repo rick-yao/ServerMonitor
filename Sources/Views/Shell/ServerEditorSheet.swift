@@ -20,11 +20,13 @@ struct ServerEditorSheet: View {
     @State private var notes: String
     @State private var isEnabled: Bool
     @State private var hasStoredPassword: Bool
+    @State private var copiedKeyFeedback: String?
 
     private enum AuthKind: String, CaseIterable, Identifiable {
-        case sshConfig = "SSH Config / Agent"
+        case sshConfig = "SSH Config"
+        case managedKey = "专属密钥"
         case keyFile = "私钥文件"
-        case password = "密码（钥匙串）"
+        case password = "密码"
 
         var id: String { rawValue }
     }
@@ -47,6 +49,9 @@ struct ServerEditorSheet: View {
         switch initial?.authMethod ?? .sshConfig {
         case .sshConfig:
             _authKind = State(initialValue: .sshConfig)
+            _keyFilePath = State(initialValue: "~/.ssh/id_ed25519")
+        case .managedKey:
+            _authKind = State(initialValue: .managedKey)
             _keyFilePath = State(initialValue: "~/.ssh/id_ed25519")
         case .keyFile(let path):
             _authKind = State(initialValue: .keyFile)
@@ -91,6 +96,9 @@ struct ServerEditorSheet: View {
         }
         if parsedPort == nil {
             return "端口必须是 1 至 65535 之间的整数"
+        }
+        if authKind == .managedKey && store.managedSSHKeyInfo == nil {
+            return "请先点击下方按钮生成本机专属密钥"
         }
         if authKind == .keyFile && keyFilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "请选择或输入私钥文件路径"
@@ -180,6 +188,69 @@ struct ServerEditorSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
+                    case .managedKey:
+                        if let keyInfo = store.managedSSHKeyInfo {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.seal.fill")
+                                        .foregroundStyle(.green)
+                                        .font(.caption)
+                                    Text("已就绪（\(keyInfo.algorithm) · \(keyInfo.fingerprintSHA256)）")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                HStack(spacing: 8) {
+                                    Button {
+                                        copyToClipboard(keyInfo.publicKeyAuthorizedLine, tag: "pub")
+                                    } label: {
+                                        Label(
+                                            copiedKeyFeedback == "pub" ? "已复制公钥" : "复制公钥",
+                                            systemImage: copiedKeyFeedback == "pub" ? "checkmark" : "doc.on.doc"
+                                        )
+                                    }
+                                    .controlSize(.small)
+                                    .pointingHandCursor()
+
+                                    Button {
+                                        copyToClipboard(keyInfo.installCommand, tag: "cmd")
+                                    } label: {
+                                        Label(
+                                            copiedKeyFeedback == "cmd" ? "已复制命令" : "复制安装命令",
+                                            systemImage: copiedKeyFeedback == "cmd" ? "checkmark" : "terminal"
+                                        )
+                                    }
+                                    .controlSize(.small)
+                                    .pointingHandCursor()
+                                }
+                                Text("请确保已将本机公钥写入目标服务器的 ~/.ssh/authorized_keys。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            HStack(alignment: .center, spacing: 8) {
+                                Text("尚未生成本机专属 Ed25519 密钥。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    _ = store.ensureManagedSSHKey()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "key.fill")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text("立即生成密钥")
+                                    }
+                                    .padding(.horizontal, 3)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .fixedSize()
+                                .pointingHandCursor()
+                            }
+                        }
+
                     case .keyFile:
                         HStack(spacing: 8) {
                             TextField("私钥路径", text: $keyFilePath, prompt: Text("~/.ssh/id_ed25519"))
@@ -195,15 +266,15 @@ struct ServerEditorSheet: View {
                         SecureField(
                             hasStoredPassword ? "留空保持已存密码" : "SSH 登录密码",
                             text: $password,
-                            prompt: Text(hasStoredPassword ? "钥匙串中已保存密码，输入新密码可覆盖" : "输入密码（仅存入钥匙串）")
+                            prompt: Text(hasStoredPassword ? "安全区中已保存密码，输入新密码可覆盖" : "输入密码（AES-256-GCM 加密存储）")
                         )
                         .textContentType(nil)
                         .autocorrectionDisabled(true)
                         HStack(spacing: 6) {
-                            Image(systemName: "key.fill")
+                            Image(systemName: "lock.shield.fill")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            Text("密码仅加密保存于 macOS 钥匙串中，绝不以明文写入本地配置文件。")
+                            Text("密码使用 AES-256-GCM 加密保存在应用专属安全区中，绝不以明文存盘。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -280,6 +351,8 @@ struct ServerEditorSheet: View {
         let authMethod: SSHAuthMethod = switch authKind {
         case .sshConfig:
             .sshConfig
+        case .managedKey:
+            .managedKey
         case .keyFile:
             .keyFile(path: keyFilePath.trimmingCharacters(in: .whitespacesAndNewlines))
         case .password:
@@ -310,6 +383,19 @@ struct ServerEditorSheet: View {
         }
 
         dismiss()
+    }
+
+    private func copyToClipboard(_ value: String, tag: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(value, forType: .string)
+        copiedKeyFeedback = tag
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            if copiedKeyFeedback == tag {
+                copiedKeyFeedback = nil
+            }
+        }
     }
 }
 

@@ -2,58 +2,31 @@ import Foundation
 import Observation
 
 /// Sidebar navigation selection in the main `NavigationSplitView`.
-enum SidebarSelection: Hashable, Sendable {
+public enum SidebarSelection: Hashable, Sendable {
     case overview
     case server(UUID)
-}
-
-extension MonitorServices {
-    /// Production service graph wired with real SSH transport, Keychain, `~/.ssh/config` parser,
-    /// host-key verifier, remote Debian/Ubuntu collector script, and stateful metrics parser.
-    static func live(
-        includeVirtualNetwork: @escaping @Sendable () -> Bool = {
-            UserDefaults.standard.bool(forKey: "sm.showVirtualNetworkInterfaces")
-        }
-    ) -> MonitorServices {
-        let keychainService = KeychainService()
-        let hostKeyVerifier = HostKeyVerifier()
-        let scriptProvider = RemoteCollectorScriptProvider()
-        let sessionFactory = SSHMonitorSessionFactory(
-            scriptProvider: scriptProvider,
-            parserFactory: { LinuxMetricsParser() },
-            keychainStore: keychainService,
-            hostKeyVerifier: hostKeyVerifier,
-            includeVirtualNetwork: includeVirtualNetwork
-        )
-        return MonitorServices(
-            configStore: ServerConfigStore(),
-            keychainStore: keychainService,
-            sshConfigImporter: SSHConfigParser(),
-            hostKeyVerifier: hostKeyVerifier,
-            sessionFactory: sessionFactory,
-            launchAtLoginManager: LaunchAtLoginService()
-        )
-    }
 }
 
 /// Central `@MainActor` observable application store coordinating server state,
 /// SSH monitoring sessions, persistence, host-key approval, and demo mode.
 @Observable
 @MainActor
-final class MonitorStore {
+public final class MonitorStore {
     // MARK: - Observable State
 
-    var servers: [ServerRuntimeState] = []
-    var selectedSidebarItem: SidebarSelection = .overview
-    var settings: AppSettings
-    var pendingHostKeyChallenge: HostKeyChallenge?
-    var isShowingAddServer: Bool = false
-    var editingServer: ServerConfig?
-    var isShowingSSHImport: Bool = false
-    var discoveredSSHHosts: [SSHConfigHostEntry] = []
-    var lastErrorMessage: String?
-    var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
-    var launchAtLoginError: String?
+    public var servers: [ServerRuntimeState] = []
+    public var selectedSidebarItem: SidebarSelection = .overview
+    public var settings: AppSettings
+    public var pendingHostKeyChallenge: HostKeyChallenge?
+    public var isShowingAddServer: Bool = false
+    public var editingServer: ServerConfig?
+    public var isShowingSSHImport: Bool = false
+    public var discoveredSSHHosts: [SSHConfigHostEntry] = []
+    public var lastErrorMessage: String?
+    public var launchAtLoginStatus: LaunchAtLoginStatus = .disabled
+    public var launchAtLoginError: String?
+    public var managedSSHKeyInfo: ManagedSSHKeyInfo?
+    public var managedSSHKeyError: String?
 
     // MARK: - Private Runtime State
 
@@ -68,9 +41,9 @@ final class MonitorStore {
     @ObservationIgnored private let initialDemoSelectIndex: Int?
     @ObservationIgnored private var isMainWindowVisible: Bool = true
     @ObservationIgnored private var isSystemSleeping: Bool = false
-    @ObservationIgnored var onPersistedServersDidChange: (() -> Void)?
+    @ObservationIgnored public var onPersistedServersDidChange: (() -> Void)?
 
-    init(
+    public init(
         services: MonitorServices = .stub,
         settings: AppSettings = AppSettings(),
         initialDemoSelectIndex: Int? = nil
@@ -79,10 +52,11 @@ final class MonitorStore {
         self.settings = settings
         self.initialDemoSelectIndex = initialDemoSelectIndex
         self.launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
+        self.managedSSHKeyInfo = try? services.managedSSHKeyManager.loadKeyInfo()
     }
 
     /// Extracts an optional `--demo-select=<index>` integer from process launch arguments.
-    static func parseDemoSelectIndex(from arguments: [String]) -> Int? {
+    public static func parseDemoSelectIndex(from arguments: [String]) -> Int? {
         for arg in arguments {
             if arg.hasPrefix("--demo-select=") {
                 let value = String(arg.dropFirst("--demo-select=".count))
@@ -96,23 +70,23 @@ final class MonitorStore {
 
     // MARK: - Derived Properties
 
-    var selectedServer: ServerRuntimeState? {
+    public var selectedServer: ServerRuntimeState? {
         guard case .server(let id) = selectedSidebarItem else { return nil }
         return serverByID[id] ?? servers.first(where: { $0.id == id })
     }
 
     /// Built-in local Mac entry when `settings.monitorLocalHost` is enabled (always pinned at index 0, immutable).
-    var localHostServer: ServerRuntimeState? {
+    public var localHostServer: ServerRuntimeState? {
         serverByID[ServerConfig.localHostID]
     }
 
     /// Remote SSH servers only (excluding the built-in local host).
-    var remoteServers: [ServerRuntimeState] {
+    public var remoteServers: [ServerRuntimeState] {
         servers.filter { !$0.config.isLocalHost }
     }
 
     /// Remote servers partitioned by `displayGroup` preserving sort order (local host is isolated separately).
-    var groupedServers: [(group: String, servers: [ServerRuntimeState])] {
+    public var groupedServers: [(group: String, servers: [ServerRuntimeState])] {
         let sorted = remoteServers.sorted { lhs, rhs in
             if lhs.config.sortOrder != rhs.config.sortOrder {
                 return lhs.config.sortOrder < rhs.config.sortOrder
@@ -132,32 +106,32 @@ final class MonitorStore {
         return order.map { ($0, map[$0] ?? []) }
     }
 
-    var onlineCount: Int {
+    public var onlineCount: Int {
         servers.filter { $0.connectionState.isConnected }.count
     }
 
-    var reconnectingCount: Int {
+    public var reconnectingCount: Int {
         servers.filter { $0.connectionState.isConnectingOrReconnecting }.count
     }
 
-    var offlineCount: Int {
+    public var offlineCount: Int {
         servers.count - onlineCount - reconnectingCount
     }
 
     /// Explicitly pinned server (strictly at most one).
-    var explicitlyPinnedServer: ServerRuntimeState? {
+    public var explicitlyPinnedServer: ServerRuntimeState? {
         guard let pinnedID = settings.pinnedMenuBarServerID else { return nil }
         return serverByID[pinnedID] ?? servers.first(where: { $0.id == pinnedID })
     }
 
-    func isServerPinned(_ id: UUID) -> Bool {
+    public func isServerPinned(_ id: UUID) -> Bool {
         settings.pinnedMenuBarServerID == id
     }
 
     /// Reorders `draggedID` to the visual position of `targetID`, synchronizing `sortOrder`
     /// (and adopting `target`'s group if moved across group boundaries) and persisting to disk.
     /// Built-in local host is permanently fixed at position 0 and cannot be moved or displaced.
-    func reorderServer(draggedID: UUID, toPositionOf targetID: UUID) {
+    public func reorderServer(draggedID: UUID, toPositionOf targetID: UUID) {
         guard draggedID != targetID,
               draggedID != ServerConfig.localHostID,
               targetID != ServerConfig.localHostID else {
@@ -187,7 +161,7 @@ final class MonitorStore {
     }
 
     /// Reconnects all enabled servers (or disconnected demo servers when in demo mode).
-    func reconnectAllServers() {
+    public func reconnectAllServers() {
         if settings.demoModeEnabled {
             for server in servers where !server.connectionState.isConnected {
                 connectServer(id: server.id)
@@ -198,7 +172,7 @@ final class MonitorStore {
     }
 
     /// Enforces single-pin semantics: pins `id` (replacing any previously pinned server), or unpins if already pinned.
-    func togglePinServer(id: UUID) {
+    public func togglePinServer(id: UUID) {
         if settings.pinnedMenuBarServerID == id {
             settings.pinnedMenuBarServerID = nil
         } else {
@@ -216,7 +190,7 @@ final class MonitorStore {
         }
     }
 
-    var pinnedMenuBarServer: ServerRuntimeState? {
+    public var pinnedMenuBarServer: ServerRuntimeState? {
         if let explicit = explicitlyPinnedServer {
             return explicit
         }
@@ -224,7 +198,7 @@ final class MonitorStore {
     }
 
     /// Compact string displayed next to the macOS menu bar icon when pinned metric is enabled.
-    var menuBarStatusText: String {
+    public var menuBarStatusText: String {
         guard settings.pinnedMenuBarMetric != .iconOnly,
               let server = pinnedMenuBarServer,
               let snapshot = server.latestSnapshot else {
@@ -247,18 +221,66 @@ final class MonitorStore {
     // MARK: - Lifecycle & Service Injection
 
     /// Allows replacing backend services before bootstrap.
-    func configureServices(_ services: MonitorServices) {
+    public func configureServices(_ services: MonitorServices) {
         self.services = services
         self.launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
+        self.managedSSHKeyInfo = try? services.managedSSHKeyManager.loadKeyInfo()
+    }
+
+    // MARK: - Device-Dedicated Managed SSH Key
+
+    public func refreshManagedSSHKey() {
+        managedSSHKeyError = nil
+        do {
+            managedSSHKeyInfo = try services.managedSSHKeyManager.loadKeyInfo()
+        } catch {
+            managedSSHKeyError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func ensureManagedSSHKey(comment: String? = nil) -> ManagedSSHKeyInfo? {
+        managedSSHKeyError = nil
+        do {
+            let info = try services.managedSSHKeyManager.ensureKeyExists(comment: comment)
+            managedSSHKeyInfo = info
+            return info
+        } catch {
+            managedSSHKeyError = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func regenerateManagedSSHKey(comment: String? = nil) -> ManagedSSHKeyInfo? {
+        managedSSHKeyError = nil
+        do {
+            let info = try services.managedSSHKeyManager.regenerateKey(comment: comment)
+            managedSSHKeyInfo = info
+            return info
+        } catch {
+            managedSSHKeyError = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func deleteManagedSSHKey() {
+        managedSSHKeyError = nil
+        do {
+            try services.managedSSHKeyManager.deleteKey()
+            managedSSHKeyInfo = nil
+        } catch {
+            managedSSHKeyError = error.localizedDescription
+        }
     }
 
     // MARK: - Launch at Login
 
-    func refreshLaunchAtLoginStatus() {
+    public func refreshLaunchAtLoginStatus() {
         launchAtLoginStatus = services.launchAtLoginManager.currentStatus()
     }
 
-    func setLaunchAtLogin(_ enabled: Bool) {
+    public func setLaunchAtLogin(_ enabled: Bool) {
         launchAtLoginError = nil
         do {
             launchAtLoginStatus = try services.launchAtLoginManager.setEnabled(enabled)
@@ -268,11 +290,11 @@ final class MonitorStore {
         }
     }
 
-    func openSystemLoginItemsSettings() {
+    public func openSystemLoginItemsSettings() {
         services.launchAtLoginManager.openSystemSettingsLoginItems()
     }
 
-    func bootstrap(startsHidden: Bool = false) {
+    public func bootstrap(startsHidden: Bool = false) {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
         isMainWindowVisible = !startsHidden
@@ -303,7 +325,7 @@ final class MonitorStore {
 
     // MARK: - Server CRUD
 
-    func addServer(_ config: ServerConfig, password: String? = nil) {
+    public func addServer(_ config: ServerConfig, password: String? = nil) {
         guard !config.isLocalHost else { return }
         var newConfig = config
         let remotes = remoteServers
@@ -329,7 +351,7 @@ final class MonitorStore {
         }
     }
 
-    func updateServer(_ config: ServerConfig, password: String? = nil) {
+    public func updateServer(_ config: ServerConfig, password: String? = nil) {
         guard !config.isLocalHost else { return }
         guard let index = servers.firstIndex(where: { $0.id == config.id }) else { return }
         let oldConfig = servers[index].config
@@ -344,7 +366,7 @@ final class MonitorStore {
                     lastErrorMessage = "更新钥匙串密码失败：\(error.localizedDescription)"
                 }
             }
-        case .sshConfig, .keyFile:
+        case .sshConfig, .keyFile, .managedKey:
             if case .password = oldConfig.authMethod {
                 try? services.keychainStore.deletePassword(for: config.id)
             }
@@ -372,7 +394,7 @@ final class MonitorStore {
         }
     }
 
-    func deleteServer(id: UUID) {
+    public func deleteServer(id: UUID) {
         guard id != ServerConfig.localHostID else { return }
         disconnectServer(id: id)
         servers.removeAll { $0.id == id }
@@ -392,13 +414,13 @@ final class MonitorStore {
         persistServersIfNeeded()
     }
 
-    func loadPassword(for serverId: UUID) -> String? {
+    public func loadPassword(for serverId: UUID) -> String? {
         try? services.keychainStore.loadPassword(for: serverId)
     }
 
     // MARK: - SSH Config Import
 
-    func discoverSSHConfigHosts() {
+    public func discoverSSHConfigHosts() {
         if settings.demoModeEnabled {
             discoveredSSHHosts = PreviewFixtures.sampleSSHConfigEntries
             return
@@ -411,7 +433,7 @@ final class MonitorStore {
         }
     }
 
-    func importSSHHosts(_ entries: [SSHConfigHostEntry], group: String = "SSH 导入") {
+    public func importSSHHosts(_ entries: [SSHConfigHostEntry], group: String = "SSH 导入") {
         var nextSortOrder = (servers.map(\.config.sortOrder).max() ?? -1) + 1
         var existingTargets = Set(servers.map { "\($0.config.effectiveSSHTarget):\($0.config.port)" })
 
@@ -426,12 +448,12 @@ final class MonitorStore {
 
     // MARK: - Selection & Detail Visibility
 
-    func selectSidebarItem(_ selection: SidebarSelection) {
+    public func selectSidebarItem(_ selection: SidebarSelection) {
         selectedSidebarItem = selection
         syncDetailVisibility()
     }
 
-    func syncDetailVisibility() {
+    public func syncDetailVisibility() {
         let activeDetailID: UUID? = if isMainWindowVisible, case .server(let id) = selectedSidebarItem {
             id
         } else {
@@ -447,7 +469,7 @@ final class MonitorStore {
 
     // MARK: - Connection Management
 
-    func connectServer(id: UUID) {
+    public func connectServer(id: UUID) {
         guard !settings.demoModeEnabled else {
             if let server = servers.first(where: { $0.id == id }) {
                 server.connectionState = .connected
@@ -489,19 +511,19 @@ final class MonitorStore {
         sessionTasks[id] = task
     }
 
-    func disconnectServer(id: UUID) {
+    public func disconnectServer(id: UUID) {
         stopSession(for: id)
         if let server = servers.first(where: { $0.id == id }) {
             server.connectionState = .disconnected
         }
     }
 
-    func reconnectServer(id: UUID) {
+    public func reconnectServer(id: UUID) {
         disconnectServer(id: id)
         connectServer(id: id)
     }
 
-    func connectAllEnabled() {
+    public func connectAllEnabled() {
         guard !settings.demoModeEnabled else { return }
         hasConnectedInitialEnabledServers = true
         for server in servers where server.config.isEnabled {
@@ -509,7 +531,7 @@ final class MonitorStore {
         }
     }
 
-    func disconnectAll() {
+    public func disconnectAll() {
         stopDemoTicker()
         for id in Array(activeSessions.keys) {
             stopSession(for: id)
@@ -521,7 +543,7 @@ final class MonitorStore {
 
     /// Synchronously kills all active SSH child processes and releases ephemeral resources
     /// during `NSApplicationDelegate.applicationWillTerminate` without retaining sessions in a `Task`.
-    func terminateAllSessionsImmediately() {
+    public func terminateAllSessionsImmediately() {
         stopDemoTicker()
         for (_, task) in sessionTasks {
             task.cancel()
@@ -545,7 +567,7 @@ final class MonitorStore {
 
     // MARK: - Host Key Verification
 
-    func approveHostKey(_ challenge: HostKeyChallenge) {
+    public func approveHostKey(_ challenge: HostKeyChallenge) {
         pendingHostKeyChallenge = nil
         if settings.demoModeEnabled {
             if let server = servers.first(where: { $0.id == challenge.serverId }) {
@@ -572,7 +594,7 @@ final class MonitorStore {
         }
     }
 
-    func rejectHostKey(_ challenge: HostKeyChallenge) {
+    public func rejectHostKey(_ challenge: HostKeyChallenge) {
         pendingHostKeyChallenge = nil
         disconnectServer(id: challenge.serverId)
         if let server = servers.first(where: { $0.id == challenge.serverId }) {
@@ -582,7 +604,7 @@ final class MonitorStore {
 
     // MARK: - Settings, Window Lifecycle & Sleep / Wake Hooks
 
-    func setRefreshInterval(_ interval: RefreshInterval) {
+    public func setRefreshInterval(_ interval: RefreshInterval) {
         settings.refreshInterval = interval
         for session in activeSessions.values {
             Task {
@@ -594,14 +616,14 @@ final class MonitorStore {
         }
     }
 
-    func setMonitorLocalHost(_ enabled: Bool) {
+    public func setMonitorLocalHost(_ enabled: Bool) {
         if settings.monitorLocalHost != enabled {
             settings.monitorLocalHost = enabled
         }
         syncLocalHostPresence(shouldConnect: !isSystemSleeping && (isMainWindowVisible || settings.pinnedMenuBarServerID == ServerConfig.localHostID))
     }
 
-    func setDemoMode(_ enabled: Bool) {
+    public func setDemoMode(_ enabled: Bool) {
         guard settings.demoModeEnabled != enabled || (enabled && servers.isEmpty) else { return }
         settings.demoModeEnabled = enabled
         if enabled {
@@ -616,7 +638,7 @@ final class MonitorStore {
         }
     }
 
-    func handleSystemWillSleep() {
+    public func handleSystemWillSleep() {
         isSystemSleeping = true
         stopDemoTicker()
         for session in activeSessions.values {
@@ -626,7 +648,7 @@ final class MonitorStore {
         }
     }
 
-    func handleSystemDidWake() {
+    public func handleSystemDidWake() {
         isSystemSleeping = false
         if settings.demoModeEnabled {
             if isMainWindowVisible || settings.pinnedMenuBarMetric != .iconOnly {
@@ -651,7 +673,7 @@ final class MonitorStore {
         }
     }
 
-    func handleMainWindowDidHide() {
+    public func handleMainWindowDidHide() {
         isMainWindowVisible = false
         syncDetailVisibility()
 
@@ -672,7 +694,7 @@ final class MonitorStore {
         }
     }
 
-    func handleMainWindowDidShow() {
+    public func handleMainWindowDidShow() {
         isMainWindowVisible = true
         guard !isSystemSleeping else { return }
 
@@ -768,7 +790,7 @@ final class MonitorStore {
 
     /// Pauses all local SSH sessions while the dedicated UI process owns live monitoring
     /// so servers never receive duplicate SSH connections.
-    func pauseAllSessionsForExternalUI() {
+    public func pauseAllSessionsForExternalUI() {
         isMainWindowVisible = false
         stopDemoTicker()
         for session in activeSessions.values {
@@ -779,7 +801,7 @@ final class MonitorStore {
     }
 
     /// Resumes lightweight pinned-server monitoring in the resident agent process after the UI process exits.
-    func resumeBackgroundPinnedSessionIfNeeded() {
+    public func resumeBackgroundPinnedSessionIfNeeded() {
         isMainWindowVisible = false
         reloadFromExternalChange(isExternalUIActive: false)
         guard !isSystemSleeping else { return }
@@ -811,7 +833,7 @@ final class MonitorStore {
     }
 
     /// Reloads persisted settings and server configs modified by the sibling process.
-    func reloadFromExternalChange(isExternalUIActive: Bool) {
+    public func reloadFromExternalChange(isExternalUIActive: Bool) {
         let wasDemo = settings.demoModeEnabled
         let oldInterval = settings.refreshInterval
         let oldPinnedID = settings.pinnedMenuBarServerID
@@ -939,7 +961,7 @@ final class MonitorStore {
         }
     }
 
-    func exportLiveSnapshot() -> IPCProcessLiveSnapshot {
+    public func exportLiveSnapshot() -> IPCProcessLiveSnapshot {
         let pinnedID = settings.pinnedMenuBarServerID
         let items = servers.map { server in
             let statusKind: String
@@ -990,7 +1012,7 @@ final class MonitorStore {
         return IPCProcessLiveSnapshot(servers: items)
     }
 
-    func applyExternalLiveSnapshot(_ payload: IPCProcessLiveSnapshot) {
+    public func applyExternalLiveSnapshot(_ payload: IPCProcessLiveSnapshot) {
         for item in payload.servers {
             guard let server = serverByID[item.id] ?? servers.first(where: { $0.id == item.id }) else {
                 continue

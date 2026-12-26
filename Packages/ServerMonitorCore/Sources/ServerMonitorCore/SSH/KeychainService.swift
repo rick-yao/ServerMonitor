@@ -1,39 +1,56 @@
 import Foundation
 import Security
 
-/// Errors raised when interacting with macOS Keychain for SSH password storage.
-enum KeychainServiceError: LocalizedError, Equatable, Sendable {
+/// Errors raised when interacting with secret storage for SSH passwords.
+public enum KeychainServiceError: LocalizedError, Equatable, Sendable {
     case encodingFailed
     case decodingFailed
     case unexpectedStatus(OSStatus)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .encodingFailed:
             return "密码编码失败"
         case .decodingFailed:
-            return "钥匙串中的密码数据无效"
+            return "安全区中的密码数据无效"
         case .unexpectedStatus(let status):
+            #if os(macOS)
             if let message = SecCopyErrorMessageString(status, nil) as String? {
                 return "钥匙串操作失败（\(status)：\(message)）"
             }
+            #endif
             return "钥匙串操作失败（错误码 \(status)）"
         }
     }
 }
 
-/// Stores and retrieves per-server SSH passwords in macOS Keychain (`Security.framework`).
-/// Never writes passwords to disk or logs.
-struct KeychainService: KeychainStoring, Sendable {
-    static let defaultServiceName = "com.servermonitor.ssh-password"
+/// Stores and retrieves per-server SSH passwords securely.
+///
+/// - **macOS**: Uses `AppEncryptedVault` (AES-256-GCM, `0700`/`0600` app-private vault) so ad-hoc signed
+///   open-source builds NEVER trigger repeated macOS Login Keychain password popups after updates or rebuilds.
+/// - **iOS**: Uses the native sandboxed Data Protection Keychain (`Security.framework`), which is
+///   hardware-encrypted by Secure Enclave and never prompts the user.
+public struct KeychainService: KeychainStoring, Sendable {
+    public static let defaultServiceName = "com.servermonitor.ssh-password"
+    private static let vaultFilename = "ssh_passwords.enc"
 
-    let serviceName: String
+    public let serviceName: String
+    private let vault: AppEncryptedVault
 
-    init(serviceName: String = KeychainService.defaultServiceName) {
+    public init(
+        serviceName: String = KeychainService.defaultServiceName,
+        vaultDirectoryURL: URL? = nil
+    ) {
         self.serviceName = serviceName
+        self.vault = AppEncryptedVault(directoryURL: vaultDirectoryURL)
     }
 
-    func savePassword(_ password: String, for serverId: UUID) throws {
+    public func savePassword(_ password: String, for serverId: UUID) throws {
+        #if os(macOS)
+        var map = try loadVaultMap()
+        map[serverId.uuidString] = password
+        try saveVaultMap(map)
+        #else
         guard let secretData = password.data(using: .utf8) else {
             throw KeychainServiceError.encodingFailed
         }
@@ -70,9 +87,14 @@ struct KeychainService: KeychainStoring, Sendable {
         }
 
         throw KeychainServiceError.unexpectedStatus(addStatus)
+        #endif
     }
 
-    func loadPassword(for serverId: UUID) throws -> String? {
+    public func loadPassword(for serverId: UUID) throws -> String? {
+        #if os(macOS)
+        let map = try loadVaultMap()
+        return map[serverId.uuidString]
+        #else
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -98,9 +120,20 @@ struct KeychainService: KeychainStoring, Sendable {
         }
 
         return password
+        #endif
     }
 
-    func deletePassword(for serverId: UUID) throws {
+    public func deletePassword(for serverId: UUID) throws {
+        #if os(macOS)
+        var map = try loadVaultMap()
+        if map.removeValue(forKey: serverId.uuidString) != nil {
+            if map.isEmpty {
+                try vault.removeEntry(named: Self.vaultFilename)
+            } else {
+                try saveVaultMap(map)
+            }
+        }
+        #else
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -111,5 +144,23 @@ struct KeychainService: KeychainStoring, Sendable {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainServiceError.unexpectedStatus(status)
         }
+        #endif
     }
+
+    #if os(macOS)
+    private func loadVaultMap() throws -> [String: String] {
+        guard let data = try vault.readDecrypted(named: Self.vaultFilename) else {
+            return [:]
+        }
+        guard let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            throw KeychainServiceError.decodingFailed
+        }
+        return decoded
+    }
+
+    private func saveVaultMap(_ map: [String: String]) throws {
+        let data = try JSONEncoder().encode(map)
+        try vault.writeEncrypted(data, named: Self.vaultFilename)
+    }
+    #endif
 }

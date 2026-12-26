@@ -1,8 +1,10 @@
 import AppKit
+import CryptoKit
 import Foundation
 import SwiftUI
 import Testing
 @testable import ServerMonitor
+@testable import ServerMonitorCore
 
 // MARK: - 1. AppSettings & ServerConfig Tests
 
@@ -721,5 +723,159 @@ struct ChartAndTransportHelperTests {
         #expect(SSHStderrClassifier.classify(stderr: "Write failed: Broken pipe", exitCode: 255) == .retryable("SSH 连接已断开"))
         #expect(SSHStderrClassifier.classify(stderr: "", exitCode: 0) == .retryable("SSH 会话已结束，准备重连"))
         #expect(SSHStderrClassifier.classify(stderr: "mystery error", exitCode: 42) == .retryable("SSH 连接异常断开（退出码 42）"))
+    }
+
+    @Test("OpenSSHEd25519Encoder generates valid OpenSSH PEM & public key verified by /usr/bin/ssh-keygen")
+    func openSSHEd25519EncoderMatchesSystemSSHKeygen() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let pubRaw = key.publicKey.rawRepresentation
+        let comment = "servermonitor@UnitTest"
+
+        let authorizedLine = OpenSSHEd25519Encoder.encodeAuthorizedKeyLine(publicKeyRaw: pubRaw, comment: comment)
+        let fingerprint = OpenSSHEd25519Encoder.fingerprintSHA256(publicKeyRaw: pubRaw)
+        let pem = OpenSSHEd25519Encoder.encodeOpenSSHPrivateKeyPEM(
+            privateSeed32: key.rawRepresentation,
+            publicKeyRaw: pubRaw,
+            comment: comment
+        )
+
+        #expect(authorizedLine.hasPrefix("ssh-ed25519 "))
+        #expect(authorizedLine.hasSuffix(" \(comment)"))
+        #expect(fingerprint.hasPrefix("SHA256:"))
+        #expect(pem.hasPrefix("-----BEGIN OPENSSH PRIVATE KEY-----\n"))
+        #expect(pem.hasSuffix("-----END OPENSSH PRIVATE KEY-----\n"))
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sm-keygen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let privURL = tempDir.appendingPathComponent("id_ed25519")
+        let pubURL = tempDir.appendingPathComponent("id_ed25519.pub")
+        try Data(pem.utf8).write(to: privURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privURL.path)
+        try Data((authorizedLine + "\n").utf8).write(to: pubURL)
+
+        func runSSHKeygen(_ args: [String]) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+            p.arguments = args
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = Pipe()
+            try p.run()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0)
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // OpenSSH derives the exact same public key (+ comment) from our pure-Swift CryptoKit PEM!
+        let derivedPub = try runSSHKeygen(["-y", "-f", privURL.path])
+        let expectedKeyPart = authorizedLine.split(separator: " ").prefix(2).joined(separator: " ")
+        #expect(derivedPub == authorizedLine || derivedPub == expectedKeyPart)
+
+        // OpenSSH computes the exact same SHA-256 fingerprint!
+        let keygenFPOutput = try runSSHKeygen(["-l", "-E", "sha256", "-f", pubURL.path])
+        #expect(keygenFPOutput.contains(fingerprint))
+    }
+
+    @MainActor
+    @Test("MonitorStore manages device SSH key lifecycle and SSHCommandBuilder builds managedKey args")
+    func managedSSHKeyStoreLifecycleAndCommandBuilder() throws {
+        let suiteName = "test.servermonitor.managedkey.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let keyManager = StubManagedSSHKeyManager(prepopulated: false, materializedPath: "/tmp/device_id_ed25519")
+        let keychain = StubKeychainStore()
+        let services = MonitorServices(
+            configStore: StubServerConfigStore(),
+            keychainStore: keychain,
+            sshConfigImporter: StubSSHConfigImporter(),
+            hostKeyVerifier: StubHostKeyVerifier(),
+            sessionFactory: StubSSHSessionFactory(),
+            managedSSHKeyManager: keyManager
+        )
+        let store = MonitorStore(services: services, settings: AppSettings(defaults: defaults, launchArguments: ["ServerMonitor"]))
+        store.bootstrap(startsHidden: true)
+        defer { store.terminateAllSessionsImmediately() }
+
+        #expect(store.managedSSHKeyInfo == nil)
+        let first = try #require(store.ensureManagedSSHKey(comment: "servermonitor@MacTest"))
+        #expect(store.managedSSHKeyInfo == first)
+        #expect(first.installCommand.contains(first.publicKeyAuthorizedLine))
+        #expect(first.installCommand.contains("~/.ssh/authorized_keys"))
+
+        // Calling ensure again returns the exact same key without rotating
+        let same = try #require(store.ensureManagedSSHKey())
+        #expect(same.fingerprintSHA256 == first.fingerprintSHA256)
+
+        // Regenerate creates a brand-new Ed25519 keypair
+        let rotated = try #require(store.regenerateManagedSSHKey())
+        #expect(rotated.fingerprintSHA256 != first.fingerprintSHA256)
+
+        // SSHCommandBuilder emits -i <path> -o IdentitiesOnly=yes -o BatchMode=yes for .managedKey
+        var cfg = ServerConfig(name: "ManagedBox", host: "10.0.2.5", port: 2222, username: "ops", authMethod: .password)
+        store.addServer(cfg, password: "old-password")
+        #expect(try keychain.loadPassword(for: cfg.id) == "old-password")
+
+        cfg.authMethod = .managedKey
+        store.updateServer(cfg, password: nil)
+        #expect(try keychain.loadPassword(for: cfg.id) == nil)
+
+        let args = SSHCommandBuilder.buildArguments(for: cfg, managedKeyPath: "/tmp/device_id_ed25519")
+        #expect(args.contains("-i"))
+        #expect(args.contains("/tmp/device_id_ed25519"))
+        #expect(args.contains("IdentitiesOnly=yes"))
+        #expect(args.contains("BatchMode=yes"))
+        #expect(args.contains("-p"))
+        #expect(args.contains("2222"))
+        #expect(args.contains("ops@10.0.2.5"))
+
+        store.deleteManagedSSHKey()
+        #expect(store.managedSSHKeyInfo == nil)
+    }
+
+    @Test("AppEncryptedVault stores managed SSH keys & passwords encrypted with AES-256-GCM without touching Keychain")
+    func appEncryptedVaultEncryptsSecretsOnDisk() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sm-vault-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let vaultDir = tempDir.appendingPathComponent("vault", isDirectory: true)
+        let keysDir = tempDir.appendingPathComponent("keys", isDirectory: true)
+
+        // 1. ManagedSSHKeyService persists Ed25519 key in encrypted vault without Keychain prompts
+        let keySvc1 = ManagedSSHKeyService(keyDirectoryURL: keysDir, vaultDirectoryURL: vaultDir)
+        #expect(try keySvc1.loadKeyInfo() == nil)
+        let created = try keySvc1.ensureKeyExists(comment: "servermonitor@VaultTest")
+        let seed = try #require(try keySvc1.loadRawPrivateKeySeed())
+        #expect(seed.count == 32)
+
+        // Verify raw encrypted vault file does NOT contain plaintext seed or comment
+        let rawEncrypted = try Data(contentsOf: vaultDir.appendingPathComponent("managed_ed25519.enc"))
+        #expect(rawEncrypted.range(of: seed) == nil)
+        #expect(rawEncrypted.range(of: Data("VaultTest".utf8)) == nil)
+
+        // Second instance pointing at same vault directory reloads the exact same key
+        let keySvc2 = ManagedSSHKeyService(keyDirectoryURL: keysDir, vaultDirectoryURL: vaultDir)
+        let reloaded = try #require(try keySvc2.loadKeyInfo())
+        #expect(reloaded.fingerprintSHA256 == created.fingerprintSHA256)
+
+        // Materialized PEM file has strict 0600 permissions
+        let materializedPath = try keySvc2.materializePrivateKeyFile()
+        let attrs = try FileManager.default.attributesOfItem(atPath: materializedPath)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+
+        // 2. KeychainService on macOS uses the same encrypted vault cleanly
+        let passSvc = KeychainService(vaultDirectoryURL: vaultDir)
+        let serverID = UUID()
+        try passSvc.savePassword("super-secret-pass-999", for: serverID)
+        #expect(try passSvc.loadPassword(for: serverID) == "super-secret-pass-999")
+        let rawPassFile = try Data(contentsOf: vaultDir.appendingPathComponent("ssh_passwords.enc"))
+        #expect(rawPassFile.range(of: Data("super-secret-pass-999".utf8)) == nil)
+
+        try passSvc.deletePassword(for: serverID)
+        #expect(try passSvc.loadPassword(for: serverID) == nil)
     }
 }

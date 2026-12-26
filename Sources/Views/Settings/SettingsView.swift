@@ -6,10 +6,13 @@ struct SettingsView: View {
         case general
         case displayAndNetwork
         case menuBar
+        case sshKey
     }
 
     @Bindable var store: MonitorStore
     @State private var selectedTab: Tab
+    @State private var copiedKind: String?
+    @State private var isConfirmingRegenerateKey: Bool = false
 
     init(store: MonitorStore, initialTab: Tab = .general) {
         self.store = store
@@ -35,11 +38,26 @@ struct SettingsView: View {
                 .tabItem {
                     Label("菜单栏", systemImage: "menubar.rectangle")
                 }
+
+            sshKeyTab
+                .tag(Tab.sshKey)
+                .tabItem {
+                    Label("SSH 密钥", systemImage: "key.fill")
+                }
         }
         .padding(.top, 4)
         .frame(minWidth: 560, idealWidth: 580, minHeight: 640, idealHeight: 690)
         .onAppear {
             store.refreshLaunchAtLoginStatus()
+            store.refreshManagedSSHKey()
+        }
+        .alert("重新生成本机专属密钥？", isPresented: $isConfirmingRegenerateKey) {
+            Button("取消", role: .cancel) {}
+            Button("重新生成", role: .destructive) {
+                _ = store.regenerateManagedSSHKey()
+            }
+        } message: {
+            Text("重新生成后会替换当前设备的 Ed25519 密钥对。之前使用本机专属密钥连接的服务器需要将新的公钥重新添加到 ~/.ssh/authorized_keys。")
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             store.refreshLaunchAtLoginStatus()
@@ -245,6 +263,158 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - SSH 密钥
+
+    private var sshKeyTab: some View {
+        Form {
+            Section("本机专属 SSH 密钥（Ed25519）") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("为当前设备生成一把独立的 Ed25519 密钥对，私钥使用 AES-256-GCM 加密保存在应用专属安全区（不触发系统钥匙串密码弹窗）。只需把下方公钥放到服务器的 ~/.ssh/authorized_keys，即可免密安全登录。")
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let error = store.managedSSHKeyError {
+                        Text(error)
+                            .font(AppTypography.fieldLabel)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if let keyInfo = store.managedSSHKeyInfo {
+                    LabeledContent("算法与标识") {
+                        Text("\(keyInfo.algorithm) · \(keyInfo.comment)")
+                            .font(AppTypography.codeMeta)
+                            .foregroundStyle(.primary)
+                    }
+
+                    LabeledContent("SHA-256 指纹") {
+                        Text(keyInfo.fingerprintSHA256)
+                            .font(AppTypography.codeMeta)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("公钥（添加到服务器 ~/.ssh/authorized_keys）")
+                                .font(AppTypography.fieldLabel.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                copyKeyString(keyInfo.publicKeyAuthorizedLine, kind: "pubkey")
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: copiedKind == "pubkey" ? "checkmark.circle.fill" : "doc.on.doc")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text(copiedKind == "pubkey" ? "已复制公钥" : "复制公钥")
+                                }
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                            .pointingHandCursor()
+                        }
+
+                        Text(keyInfo.publicKeyAuthorizedLine)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("一键部署到服务器的终端命令")
+                                .font(AppTypography.fieldLabel.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                copyKeyString(keyInfo.installCommand, kind: "install")
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: copiedKind == "install" ? "checkmark.circle.fill" : "terminal")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text(copiedKind == "install" ? "已复制命令" : "复制安装命令")
+                                }
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                            .pointingHandCursor()
+                        }
+
+                        Text(keyInfo.installCommand)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .lineLimit(3)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+
+                    HStack {
+                        Spacer()
+                        Button(role: .destructive) {
+                            isConfirmingRegenerateKey = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("重新生成密钥…")
+                            }
+                        }
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("尚未生成本机专属密钥")
+                                .font(AppTypography.rowPrimary)
+                            Text("点击右侧按钮立即生成 Ed25519 密钥对并加密存入应用专属安全区。")
+                                .font(AppTypography.fieldLabel)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            _ = store.ensureManagedSSHKey()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "key.fill")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("生成专属密钥")
+                            }
+                            .padding(.horizontal, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .fixedSize()
+                        .pointingHandCursor()
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func copyKeyString(_ text: String, kind: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        copiedKind = kind
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            if copiedKind == kind {
+                copiedKind = nil
+            }
+        }
     }
 }
 

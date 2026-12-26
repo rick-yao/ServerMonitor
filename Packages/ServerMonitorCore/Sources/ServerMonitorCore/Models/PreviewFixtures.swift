@@ -1,15 +1,15 @@
 import Foundation
 
 /// Rich deterministic fixtures for SwiftUI previews, UI development, tests, and `--demo` mode.
-enum PreviewFixtures {
+public enum PreviewFixtures {
     // Stable UUIDs so previews, tests, and menu bar pinning stay deterministic.
-    static let debianServerID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
-    static let ubuntuServerID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
-    static let backupServerID = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
+    public static let debianServerID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    public static let ubuntuServerID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+    public static let backupServerID = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
 
     // MARK: - Server Configs
 
-    static let debianVPSConfig = ServerConfig(
+    public static let debianVPSConfig = ServerConfig(
         id: debianServerID,
         name: "生产 Web 节点 · Tokyo",
         group: "生产环境",
@@ -24,7 +24,7 @@ enum PreviewFixtures {
         sortOrder: 0
     )
 
-    static let ubuntuComputeConfig = ServerConfig(
+    public static let ubuntuComputeConfig = ServerConfig(
         id: ubuntuServerID,
         name: "计算集群节点 · Frankfurt",
         group: "计算集群",
@@ -39,7 +39,7 @@ enum PreviewFixtures {
         sortOrder: 1
     )
 
-    static let offlineBackupConfig = ServerConfig(
+    public static let offlineBackupConfig = ServerConfig(
         id: backupServerID,
         name: "异地备份节点 · Singapore",
         group: "备份与归档",
@@ -54,7 +54,7 @@ enum PreviewFixtures {
         sortOrder: 2
     )
 
-    static let sampleConfigs: [ServerConfig] = [
+    public static let sampleConfigs: [ServerConfig] = [
         debianVPSConfig,
         ubuntuComputeConfig,
         offlineBackupConfig
@@ -62,7 +62,7 @@ enum PreviewFixtures {
 
     // MARK: - Static System Info
 
-    static let debianStaticInfo = StaticSystemInfo(
+    public static let debianStaticInfo = StaticSystemInfo(
         hostname: "prod-tokyo-web-01",
         osName: "Debian GNU/Linux",
         osVersion: "12 (bookworm)",
@@ -76,7 +76,7 @@ enum PreviewFixtures {
         hasVnstat: true
     )
 
-    static let ubuntuStaticInfo = StaticSystemInfo(
+    public static let ubuntuStaticInfo = StaticSystemInfo(
         hostname: "eu-compute-04",
         osName: "Ubuntu",
         osVersion: "24.04.1 LTS",
@@ -90,7 +90,7 @@ enum PreviewFixtures {
         hasVnstat: false
     )
 
-    static let backupStaticInfo = StaticSystemInfo(
+    public static let backupStaticInfo = StaticSystemInfo(
         hostname: "sg-backup-02",
         osName: "Debian GNU/Linux",
         osVersion: "12 (bookworm)",
@@ -106,7 +106,7 @@ enum PreviewFixtures {
 
     // MARK: - Metric Snapshots
 
-    static func makeDebianSnapshot(at timestamp: Date = Date(), tick: Int = 0) -> MetricSnapshot {
+    public static func makeDebianSnapshot(at timestamp: Date = Date(), tick: Int = 0) -> MetricSnapshot {
         let wave = sin(Double(tick) * 0.25)
         let ripple = cos(Double(tick) * 0.6)
         let userPct = clamp(24.5 + wave * 6.2 + ripple * 2.1, min: 4, max: 75)
@@ -359,7 +359,7 @@ enum PreviewFixtures {
         )
     }
 
-    static func makeUbuntuSnapshot(at timestamp: Date = Date(), tick: Int = 0) -> MetricSnapshot {
+    public static func makeUbuntuSnapshot(at timestamp: Date = Date(), tick: Int = 0) -> MetricSnapshot {
         let wave = sin(Double(tick) * 0.18 + 1.1)
         let ripple = cos(Double(tick) * 0.45 + 0.5)
         let userPct = clamp(58.4 + wave * 11.5 + ripple * 3.8, min: 15, max: 88)
@@ -597,7 +597,7 @@ enum PreviewFixtures {
     // MARK: - 15-Minute History Builders
 
     /// Builds a 15-minute `RingBuffer<TimeSeriesPoint>` at 2-second intervals (450 samples).
-    static func makeHistory(
+    public static func makeHistory(
         endingAt endDate: Date = Date(),
         count: Int = 450,
         intervalSeconds: TimeInterval = 2,
@@ -616,7 +616,7 @@ enum PreviewFixtures {
     // MARK: - Pre-Populated Runtime States
 
     @MainActor
-    static func makeDemoRuntimeStates(now: Date = Date()) -> [ServerRuntimeState] {
+    public static func makeDemoRuntimeStates(now: Date = Date()) -> [ServerRuntimeState] {
         let debianHistory = makeHistory(endingAt: now, count: 450, intervalSeconds: 2, builder: makeDebianSnapshot)
         let debianLatest = makeDebianSnapshot(at: now, tick: 450)
         let debianState = ServerRuntimeState(
@@ -660,7 +660,7 @@ enum PreviewFixtures {
 
     // MARK: - Local Mac Demo Fixture (for `--demo` + `monitorLocalHost` & UI snapshots)
 
-    static let localMacStaticInfo = StaticSystemInfo(
+    public static let localMacStaticInfo = StaticSystemInfo(
         hostname: "MacBook-Pro",
         osName: "macOS",
         osVersion: "15.4",
@@ -674,7 +674,7 @@ enum PreviewFixtures {
         hasVnstat: false
     )
 
-    static func makeLocalMacSnapshot(at timestamp: Date, tick: Int) -> MetricSnapshot {
+    public static func makeLocalMacSnapshot(at timestamp: Date, tick: Int) -> MetricSnapshot {
         let phase = Double(tick) * 0.14
         let user = clamp(16.0 + 7.5 * sin(phase), min: 4, max: 60)
         let sys = clamp(6.5 + 2.5 * cos(phase * 0.7), min: 2, max: 20)
@@ -777,7 +777,7 @@ enum PreviewFixtures {
     }
 
     @MainActor
-    static func makeLocalMacRuntimeState(now: Date = Date()) -> ServerRuntimeState {
+    public static func makeLocalMacRuntimeState(now: Date = Date()) -> ServerRuntimeState {
         var history = RingBuffer<TimeSeriesPoint>(capacity: RingBuffer<TimeSeriesPoint>.defaultCapacity)
         var latest: MetricSnapshot?
         for idx in 0..<180 {
@@ -799,7 +799,7 @@ enum PreviewFixtures {
 
     // MARK: - Sample Host Key Challenge & SSH Config Entries
 
-    static let sampleHostKeyChallenge = HostKeyChallenge(
+    public static let sampleHostKeyChallenge = HostKeyChallenge(
         serverId: debianServerID,
         host: "203.0.113.42",
         port: 22,
@@ -808,7 +808,7 @@ enum PreviewFixtures {
         publicKeyLine: "203.0.113.42 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyDataForPreviewOnly"
     )
 
-    static let sampleSSHConfigEntries: [SSHConfigHostEntry] = [
+    public static let sampleSSHConfigEntries: [SSHConfigHostEntry] = [
         SSHConfigHostEntry(
             alias: "prod-tokyo-web",
             hostName: "203.0.113.42",

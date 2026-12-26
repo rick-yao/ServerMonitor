@@ -1,35 +1,35 @@
 import Foundation
 
 /// Shared delimiter markers between the remote Linux shell collector script and `LinuxMetricsParser`.
-enum CollectorFrameMarkers {
-    static let staticBegin = "===SM_STATIC_START==="
-    static let staticEnd = "===SM_STATIC_END==="
-    static let frameBegin = "===SM_FRAME_START==="
-    static let frameEnd = "===SM_FRAME_END==="
+public enum CollectorFrameMarkers {
+    public static let staticBegin = "===SM_STATIC_START==="
+    public static let staticEnd = "===SM_STATIC_END==="
+    public static let frameBegin = "===SM_FRAME_START==="
+    public static let frameEnd = "===SM_FRAME_END==="
 
     // Static header sections
-    static let hostname = "---HOSTNAME---"
-    static let osRelease = "---OS_RELEASE---"
-    static let uname = "---UNAME---"
-    static let cpuInfo = "---CPUINFO---"
-    static let ips = "---IPS---"
-    static let vnstatCheck = "---VNSTAT_CHECK---"
-    static let containerRuntime = "---CONTAINER_RT---"
+    public static let hostname = "---HOSTNAME---"
+    public static let osRelease = "---OS_RELEASE---"
+    public static let uname = "---UNAME---"
+    public static let cpuInfo = "---CPUINFO---"
+    public static let ips = "---IPS---"
+    public static let vnstatCheck = "---VNSTAT_CHECK---"
+    public static let containerRuntime = "---CONTAINER_RT---"
 
     // Periodic frame sections
-    static let timestamp = "---TIMESTAMP---"
-    static let uptime = "---UPTIME---"
-    static let loadAvg = "---LOADAVG---"
-    static let stat = "---STAT---"
-    static let memInfo = "---MEMINFO---"
-    static let netDev = "---NETDEV---"
-    static let diskStats = "---DISKSTATS---"
-    static let df = "---DF---"
-    static let procs = "---PROCS---"
-    static let vnstat = "---VNSTAT---"
-    static let containers = "---CONTAINERS---"
-    static let containerStats = "---CONTAINER_STATS---"
-    static let gpu = "---GPU---"
+    public static let timestamp = "---TIMESTAMP---"
+    public static let uptime = "---UPTIME---"
+    public static let loadAvg = "---LOADAVG---"
+    public static let stat = "---STAT---"
+    public static let memInfo = "---MEMINFO---"
+    public static let netDev = "---NETDEV---"
+    public static let diskStats = "---DISKSTATS---"
+    public static let df = "---DF---"
+    public static let procs = "---PROCS---"
+    public static let vnstat = "---VNSTAT---"
+    public static let containers = "---CONTAINERS---"
+    public static let containerStats = "---CONTAINER_STATS---"
+    public static let gpu = "---GPU---"
 }
 
 /// Generates a POSIX `sh` streaming collector script for remote Debian/Ubuntu Linux servers.
@@ -41,15 +41,15 @@ enum CollectorFrameMarkers {
 ///   stalling spinning HDDs or FUSE mounts every 1–2s.
 /// - Collapses process/thread totals + Top 20 listing into a **single `ps | awk` scan** when enabled.
 /// - Runs as any standard non-root user (zero `sudo`, zero external network or public-IP calls).
-struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
-    let staticBeginMarker: String = CollectorFrameMarkers.staticBegin
-    let staticEndMarker: String = CollectorFrameMarkers.staticEnd
-    let frameBeginMarker: String = CollectorFrameMarkers.frameBegin
-    let frameEndMarker: String = CollectorFrameMarkers.frameEnd
+public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
+    public let staticBeginMarker: String = CollectorFrameMarkers.staticBegin
+    public let staticEndMarker: String = CollectorFrameMarkers.staticEnd
+    public let frameBeginMarker: String = CollectorFrameMarkers.frameBegin
+    public let frameEndMarker: String = CollectorFrameMarkers.frameEnd
 
-    init() {}
+    public init() {}
 
-    func makeCollectorScript(intervalSeconds: Int, includeProcesses: Bool) -> String {
+    public func makeCollectorScript(intervalSeconds: Int, includeProcesses: Bool) -> String {
         let clampedInterval = max(1, min(intervalSeconds, 3600))
         let includeProcsFlag = includeProcesses ? 1 : 0
 

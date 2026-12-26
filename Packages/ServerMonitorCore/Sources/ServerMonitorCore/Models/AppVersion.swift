@@ -1,16 +1,16 @@
 import Foundation
 
 /// Application version metadata read from `Info.plist` (`CFBundleShortVersionString` & `CFBundleVersion`).
-struct AppVersion: Equatable, Sendable {
-    let shortVersion: String
-    let buildNumber: String
+public struct AppVersion: Equatable, Sendable {
+    public let shortVersion: String
+    public let buildNumber: String
 
-    init(shortVersion: String, buildNumber: String) {
+    public init(shortVersion: String, buildNumber: String) {
         self.shortVersion = shortVersion
         self.buildNumber = buildNumber
     }
 
-    init(bundle: Bundle = .main) {
+    public init(bundle: Bundle = .main) {
         let info = bundle.infoDictionary ?? [:]
         let short = (info["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -20,17 +20,17 @@ struct AppVersion: Equatable, Sendable {
         self.buildNumber = (build?.isEmpty == false) ? build! : "1"
     }
 
-    static var current: AppVersion {
+    public static var current: AppVersion {
         AppVersion(bundle: .main)
     }
 
     /// Compact tag format, e.g. `"v1.0"`.
-    var shortTag: String {
+    public var shortTag: String {
         "v\(shortVersion)"
     }
 
     /// Detailed version string, e.g. `"1.0 (Build 1)"`.
-    var detailedString: String {
+    public var detailedString: String {
         "\(shortVersion) (Build \(buildNumber))"
     }
 }

@@ -4,21 +4,21 @@ import Observation
 // MARK: - Static System Information
 
 /// Static host metadata collected once when an SSH monitoring session connects.
-struct StaticSystemInfo: Codable, Hashable, Sendable {
-    var hostname: String
-    var osName: String
-    var osVersion: String
-    var kernelVersion: String
-    var architecture: String
-    var cpuModel: String
-    var physicalCores: Int
-    var logicalCores: Int
-    var sshTargetHost: String
-    var interfaceIPs: [String]
-    var hasVnstat: Bool
-    var containerRuntime: ContainerRuntimeKind?
+public struct StaticSystemInfo: Codable, Hashable, Sendable {
+    public var hostname: String
+    public var osName: String
+    public var osVersion: String
+    public var kernelVersion: String
+    public var architecture: String
+    public var cpuModel: String
+    public var physicalCores: Int
+    public var logicalCores: Int
+    public var sshTargetHost: String
+    public var interfaceIPs: [String]
+    public var hasVnstat: Bool
+    public var containerRuntime: ContainerRuntimeKind?
 
-    init(
+    public init(
         hostname: String,
         osName: String,
         osVersion: String,
@@ -46,7 +46,7 @@ struct StaticSystemInfo: Codable, Hashable, Sendable {
         self.containerRuntime = containerRuntime
     }
 
-    var osDisplayString: String {
+    public var osDisplayString: String {
         let trimmedVersion = osVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedVersion.isEmpty || osName.contains(trimmedVersion) {
             return osName
@@ -54,7 +54,7 @@ struct StaticSystemInfo: Codable, Hashable, Sendable {
         return "\(osName) \(trimmedVersion)"
     }
 
-    var coreSummary: String {
+    public var coreSummary: String {
         if physicalCores > 0 && physicalCores != logicalCores {
             return "\(physicalCores) 核 / \(logicalCores) 线程"
         }
@@ -65,29 +65,29 @@ struct StaticSystemInfo: Codable, Hashable, Sendable {
 // MARK: - CPU Metrics
 
 /// Per-logical-CPU utilization sample.
-struct CoreUsage: Identifiable, Codable, Hashable, Sendable {
-    let id: Int
-    var usagePercent: Double
+public struct CoreUsage: Identifiable, Codable, Hashable, Sendable {
+    public let id: Int
+    public var usagePercent: Double
 
-    init(id: Int, usagePercent: Double) {
+    public init(id: Int, usagePercent: Double) {
         self.id = id
         self.usagePercent = usagePercent
     }
 }
 
 /// CPU utilization breakdown, load averages, and per-core utilization.
-struct CpuMetrics: Codable, Hashable, Sendable {
-    var totalPercent: Double
-    var userPercent: Double
-    var systemPercent: Double
-    var iowaitPercent: Double
-    var idlePercent: Double
-    var load1: Double
-    var load5: Double
-    var load15: Double
-    var perCoreUsage: [CoreUsage]
+public struct CpuMetrics: Codable, Hashable, Sendable {
+    public var totalPercent: Double
+    public var userPercent: Double
+    public var systemPercent: Double
+    public var iowaitPercent: Double
+    public var idlePercent: Double
+    public var load1: Double
+    public var load5: Double
+    public var load15: Double
+    public var perCoreUsage: [CoreUsage]
 
-    init(
+    public init(
         totalPercent: Double,
         userPercent: Double,
         systemPercent: Double,
@@ -109,7 +109,7 @@ struct CpuMetrics: Codable, Hashable, Sendable {
         self.perCoreUsage = perCoreUsage
     }
 
-    static let empty = CpuMetrics(
+    public static let empty = CpuMetrics(
         totalPercent: 0,
         userPercent: 0,
         systemPercent: 0,
@@ -125,16 +125,16 @@ struct CpuMetrics: Codable, Hashable, Sendable {
 // MARK: - Memory Metrics
 
 /// RAM & Swap usage derived from `/proc/meminfo`.
-struct MemoryMetrics: Codable, Hashable, Sendable {
-    var totalBytes: UInt64
-    var usedBytes: UInt64
-    var availableBytes: UInt64
-    var cachedBytes: UInt64
-    var buffersBytes: UInt64
-    var swapTotalBytes: UInt64
-    var swapUsedBytes: UInt64
+public struct MemoryMetrics: Codable, Hashable, Sendable {
+    public var totalBytes: UInt64
+    public var usedBytes: UInt64
+    public var availableBytes: UInt64
+    public var cachedBytes: UInt64
+    public var buffersBytes: UInt64
+    public var swapTotalBytes: UInt64
+    public var swapUsedBytes: UInt64
 
-    init(
+    public init(
         totalBytes: UInt64,
         usedBytes: UInt64,
         availableBytes: UInt64,
@@ -152,36 +152,36 @@ struct MemoryMetrics: Codable, Hashable, Sendable {
         self.swapUsedBytes = swapUsedBytes
     }
 
-    var usedPercent: Double {
+    public var usedPercent: Double {
         guard totalBytes > 0 else { return 0 }
         return min(100, max(0, (Double(usedBytes) / Double(totalBytes)) * 100))
     }
 
-    var availablePercent: Double {
+    public var availablePercent: Double {
         guard totalBytes > 0 else { return 0 }
         return min(100, max(0, (Double(availableBytes) / Double(totalBytes)) * 100))
     }
 
-    var cachedPercent: Double {
+    public var cachedPercent: Double {
         guard totalBytes > 0 else { return 0 }
         return min(100, max(0, (Double(cachedBytes) / Double(totalBytes)) * 100))
     }
 
-    var buffersPercent: Double {
+    public var buffersPercent: Double {
         guard totalBytes > 0 else { return 0 }
         return min(100, max(0, (Double(buffersBytes) / Double(totalBytes)) * 100))
     }
 
-    var swapUsedPercent: Double {
+    public var swapUsedPercent: Double {
         guard swapTotalBytes > 0 else { return 0 }
         return min(100, max(0, (Double(swapUsedBytes) / Double(swapTotalBytes)) * 100))
     }
 
-    var hasSwap: Bool {
+    public var hasSwap: Bool {
         swapTotalBytes > 0
     }
 
-    static let empty = MemoryMetrics(
+    public static let empty = MemoryMetrics(
         totalBytes: 0,
         usedBytes: 0,
         availableBytes: 0,
@@ -195,18 +195,18 @@ struct MemoryMetrics: Codable, Hashable, Sendable {
 // MARK: - Network Metrics
 
 /// Real-time throughput and cumulative counters for one Linux network interface.
-struct NetworkInterfaceMetrics: Identifiable, Codable, Hashable, Sendable {
-    var id: String { name }
-    var name: String
-    var isVirtual: Bool
-    var rxBytesPerSec: Double
-    var txBytesPerSec: Double
-    var bootRxBytes: UInt64
-    var bootTxBytes: UInt64
-    var sessionRxBytes: UInt64
-    var sessionTxBytes: UInt64
+public struct NetworkInterfaceMetrics: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { name }
+    public var name: String
+    public var isVirtual: Bool
+    public var rxBytesPerSec: Double
+    public var txBytesPerSec: Double
+    public var bootRxBytes: UInt64
+    public var bootTxBytes: UInt64
+    public var sessionRxBytes: UInt64
+    public var sessionTxBytes: UInt64
 
-    init(
+    public init(
         name: String,
         isVirtual: Bool,
         rxBytesPerSec: Double,
@@ -228,14 +228,14 @@ struct NetworkInterfaceMetrics: Identifiable, Codable, Hashable, Sendable {
 }
 
 /// Optional historical traffic summary read from `vnstat --json` when installed on the remote host.
-struct VnstatSummary: Codable, Hashable, Sendable {
-    var todayRxBytes: UInt64
-    var todayTxBytes: UInt64
-    var monthRxBytes: UInt64
-    var monthTxBytes: UInt64
-    var interfaceName: String?
+public struct VnstatSummary: Codable, Hashable, Sendable {
+    public var todayRxBytes: UInt64
+    public var todayTxBytes: UInt64
+    public var monthRxBytes: UInt64
+    public var monthTxBytes: UInt64
+    public var interfaceName: String?
 
-    init(
+    public init(
         todayRxBytes: UInt64,
         todayTxBytes: UInt64,
         monthRxBytes: UInt64,
@@ -249,26 +249,26 @@ struct VnstatSummary: Codable, Hashable, Sendable {
         self.interfaceName = interfaceName
     }
 
-    var todayTotalBytes: UInt64 {
+    public var todayTotalBytes: UInt64 {
         todayRxBytes &+ todayTxBytes
     }
 
-    var monthTotalBytes: UInt64 {
+    public var monthTotalBytes: UInt64 {
         monthRxBytes &+ monthTxBytes
     }
 }
 
 /// Aggregated network interface metrics plus optional vnstat daily/monthly totals.
-struct NetworkMetrics: Codable, Hashable, Sendable {
-    var interfaces: [NetworkInterfaceMetrics]
-    var vnstat: VnstatSummary?
+public struct NetworkMetrics: Codable, Hashable, Sendable {
+    public var interfaces: [NetworkInterfaceMetrics]
+    public var vnstat: VnstatSummary?
 
-    init(interfaces: [NetworkInterfaceMetrics], vnstat: VnstatSummary? = nil) {
+    public init(interfaces: [NetworkInterfaceMetrics], vnstat: VnstatSummary? = nil) {
         self.interfaces = interfaces
         self.vnstat = vnstat
     }
 
-    func filteredInterfaces(includeVirtual: Bool) -> [NetworkInterfaceMetrics] {
+    public func filteredInterfaces(includeVirtual: Bool) -> [NetworkInterfaceMetrics] {
         if includeVirtual {
             return interfaces
         }
@@ -276,53 +276,53 @@ struct NetworkMetrics: Codable, Hashable, Sendable {
         return physical.isEmpty ? interfaces : physical
     }
 
-    func totalRxBytesPerSec(includeVirtual: Bool = false) -> Double {
+    public func totalRxBytesPerSec(includeVirtual: Bool = false) -> Double {
         filteredInterfaces(includeVirtual: includeVirtual)
             .reduce(0) { $0 + $1.rxBytesPerSec }
     }
 
-    func totalTxBytesPerSec(includeVirtual: Bool = false) -> Double {
+    public func totalTxBytesPerSec(includeVirtual: Bool = false) -> Double {
         filteredInterfaces(includeVirtual: includeVirtual)
             .reduce(0) { $0 + $1.txBytesPerSec }
     }
 
-    func totalBootRxBytes(includeVirtual: Bool = false) -> UInt64 {
+    public func totalBootRxBytes(includeVirtual: Bool = false) -> UInt64 {
         filteredInterfaces(includeVirtual: includeVirtual)
             .reduce(0) { $0 &+ $1.bootRxBytes }
     }
 
-    func totalBootTxBytes(includeVirtual: Bool = false) -> UInt64 {
+    public func totalBootTxBytes(includeVirtual: Bool = false) -> UInt64 {
         filteredInterfaces(includeVirtual: includeVirtual)
             .reduce(0) { $0 &+ $1.bootTxBytes }
     }
 
-    func totalSessionRxBytes(includeVirtual: Bool = false) -> UInt64 {
+    public func totalSessionRxBytes(includeVirtual: Bool = false) -> UInt64 {
         filteredInterfaces(includeVirtual: includeVirtual)
             .reduce(0) { $0 &+ $1.sessionRxBytes }
     }
 
-    func totalSessionTxBytes(includeVirtual: Bool = false) -> UInt64 {
+    public func totalSessionTxBytes(includeVirtual: Bool = false) -> UInt64 {
         filteredInterfaces(includeVirtual: includeVirtual)
             .reduce(0) { $0 &+ $1.sessionTxBytes }
     }
 
-    static let empty = NetworkMetrics(interfaces: [], vnstat: nil)
+    public static let empty = NetworkMetrics(interfaces: [], vnstat: nil)
 }
 
 // MARK: - Disk & I/O Metrics
 
 /// Filesystem capacity metrics for a mounted volume.
-struct DiskMountMetrics: Identifiable, Codable, Hashable, Sendable {
-    var id: String { mountPoint }
-    var device: String
-    var mountPoint: String
-    var filesystem: String
-    var totalBytes: UInt64
-    var usedBytes: UInt64
-    var availableBytes: UInt64
-    var isSystemPseudo: Bool
+public struct DiskMountMetrics: Identifiable, Codable, Hashable, Sendable {
+    public var id: String { mountPoint }
+    public var device: String
+    public var mountPoint: String
+    public var filesystem: String
+    public var totalBytes: UInt64
+    public var usedBytes: UInt64
+    public var availableBytes: UInt64
+    public var isSystemPseudo: Bool
 
-    init(
+    public init(
         device: String,
         mountPoint: String,
         filesystem: String,
@@ -340,35 +340,35 @@ struct DiskMountMetrics: Identifiable, Codable, Hashable, Sendable {
         self.isSystemPseudo = isSystemPseudo
     }
 
-    var usedPercent: Double {
+    public var usedPercent: Double {
         guard totalBytes > 0 else { return 0 }
         return min(100, max(0, (Double(usedBytes) / Double(totalBytes)) * 100))
     }
 }
 
 /// Aggregated block-device read/write throughput derived from `/proc/diskstats`.
-struct DiskIOMetrics: Codable, Hashable, Sendable {
-    var readBytesPerSec: Double
-    var writeBytesPerSec: Double
+public struct DiskIOMetrics: Codable, Hashable, Sendable {
+    public var readBytesPerSec: Double
+    public var writeBytesPerSec: Double
 
-    init(readBytesPerSec: Double, writeBytesPerSec: Double) {
+    public init(readBytesPerSec: Double, writeBytesPerSec: Double) {
         self.readBytesPerSec = readBytesPerSec
         self.writeBytesPerSec = writeBytesPerSec
     }
 
-    static let empty = DiskIOMetrics(readBytesPerSec: 0, writeBytesPerSec: 0)
+    public static let empty = DiskIOMetrics(readBytesPerSec: 0, writeBytesPerSec: 0)
 }
 
 // MARK: - Process & Thread Metrics
 
 /// System-wide process and scheduler thread counts.
-struct ProcessThreadSummary: Codable, Hashable, Sendable {
-    var totalProcesses: Int
-    var totalThreads: Int
-    var runningThreads: Int
-    var blockedThreads: Int
+public struct ProcessThreadSummary: Codable, Hashable, Sendable {
+    public var totalProcesses: Int
+    public var totalThreads: Int
+    public var runningThreads: Int
+    public var blockedThreads: Int
 
-    init(
+    public init(
         totalProcesses: Int,
         totalThreads: Int,
         runningThreads: Int,
@@ -380,7 +380,7 @@ struct ProcessThreadSummary: Codable, Hashable, Sendable {
         self.blockedThreads = blockedThreads
     }
 
-    static let empty = ProcessThreadSummary(
+    public static let empty = ProcessThreadSummary(
         totalProcesses: 0,
         totalThreads: 0,
         runningThreads: 0,
@@ -389,16 +389,16 @@ struct ProcessThreadSummary: Codable, Hashable, Sendable {
 }
 
 /// Top process row with per-process thread count (`nlwp`).
-struct ProcessEntry: Identifiable, Codable, Hashable, Sendable {
-    var id: Int { pid }
-    var pid: Int
-    var command: String
-    var user: String
-    var threadCount: Int
-    var cpuPercent: Double
-    var memoryPercent: Double
+public struct ProcessEntry: Identifiable, Codable, Hashable, Sendable {
+    public var id: Int { pid }
+    public var pid: Int
+    public var command: String
+    public var user: String
+    public var threadCount: Int
+    public var cpuPercent: Double
+    public var memoryPercent: Double
 
-    init(
+    public init(
         pid: Int,
         command: String,
         user: String,
@@ -418,11 +418,11 @@ struct ProcessEntry: Identifiable, Codable, Hashable, Sendable {
 // MARK: - Container Metrics (Docker / Podman)
 
 /// Supported Linux container runtime detected on the remote host.
-enum ContainerRuntimeKind: String, Codable, Hashable, Sendable {
+public enum ContainerRuntimeKind: String, Codable, Hashable, Sendable {
     case docker
     case podman
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .docker: return "Docker"
         case .podman: return "Podman"
@@ -431,7 +431,7 @@ enum ContainerRuntimeKind: String, Codable, Hashable, Sendable {
 }
 
 /// Availability and diagnostic state of remote container collection.
-enum ContainerStatusAvailability: String, Codable, Hashable, Sendable {
+public enum ContainerStatusAvailability: String, Codable, Hashable, Sendable {
     case unavailable
     case ok
     case permissionDenied
@@ -440,7 +440,7 @@ enum ContainerStatusAvailability: String, Codable, Hashable, Sendable {
 }
 
 /// Normalized lifecycle state of a single container.
-enum ContainerState: String, Codable, Hashable, Sendable {
+public enum ContainerState: String, Codable, Hashable, Sendable {
     case running
     case paused
     case restarting
@@ -449,7 +449,7 @@ enum ContainerState: String, Codable, Hashable, Sendable {
     case dead
     case unknown
 
-    init(rawState: String) {
+    public init(rawState: String) {
         switch rawState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "running", "up":
             self = .running
@@ -468,15 +468,15 @@ enum ContainerState: String, Codable, Hashable, Sendable {
         }
     }
 
-    var isRunning: Bool {
+    public var isRunning: Bool {
         self == .running
     }
 
-    var isAbnormal: Bool {
+    public var isAbnormal: Bool {
         self == .restarting || self == .dead
     }
 
-    var label: String {
+    public var label: String {
         switch self {
         case .running: return "运行中"
         case .paused: return "已暂停"
@@ -490,19 +490,19 @@ enum ContainerState: String, Codable, Hashable, Sendable {
 }
 
 /// Snapshot of a single Docker / Podman container and its latest sampled resource usage.
-struct ContainerEntry: Identifiable, Codable, Hashable, Sendable {
-    let id: String
-    var name: String
-    var image: String
-    var state: ContainerState
-    var statusText: String
-    var ports: String
-    var cpuPercent: Double?
-    var memoryUsedBytes: UInt64?
-    var memoryLimitBytes: UInt64?
-    var memoryPercent: Double?
+public struct ContainerEntry: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public var name: String
+    public var image: String
+    public var state: ContainerState
+    public var statusText: String
+    public var ports: String
+    public var cpuPercent: Double?
+    public var memoryUsedBytes: UInt64?
+    public var memoryLimitBytes: UInt64?
+    public var memoryPercent: Double?
 
-    init(
+    public init(
         id: String,
         name: String,
         image: String,
@@ -527,7 +527,7 @@ struct ContainerEntry: Identifiable, Codable, Hashable, Sendable {
     }
 
     /// Extracts `(healthy)`, `(unhealthy)`, or `(starting)` health indicator from status text.
-    var healthBadge: String? {
+    public var healthBadge: String? {
         let lower = statusText.lowercased()
         if lower.contains("(unhealthy)") { return "unhealthy" }
         if lower.contains("(healthy)") { return "healthy" }
@@ -535,12 +535,12 @@ struct ContainerEntry: Identifiable, Codable, Hashable, Sendable {
         return nil
     }
 
-    var isUnhealthy: Bool {
+    public var isUnhealthy: Bool {
         healthBadge == "unhealthy"
     }
 
     /// Compact deduplicated port summary (e.g. `0.0.0.0:80->80/tcp, [::]:80->80/tcp` -> `80→80/tcp`).
-    var compactPorts: String {
+    public var compactPorts: String {
         let trimmed = ports.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "--" }
 
@@ -574,13 +574,13 @@ struct ContainerEntry: Identifiable, Codable, Hashable, Sendable {
 }
 
 /// Aggregated container runtime status and container rows for one server.
-struct ContainerSummary: Codable, Hashable, Sendable {
-    var runtime: ContainerRuntimeKind?
-    var availability: ContainerStatusAvailability
-    var errorDetail: String?
-    var containers: [ContainerEntry]
+public struct ContainerSummary: Codable, Hashable, Sendable {
+    public var runtime: ContainerRuntimeKind?
+    public var availability: ContainerStatusAvailability
+    public var errorDetail: String?
+    public var containers: [ContainerEntry]
 
-    init(
+    public init(
         runtime: ContainerRuntimeKind? = nil,
         availability: ContainerStatusAvailability = .unavailable,
         errorDetail: String? = nil,
@@ -592,34 +592,34 @@ struct ContainerSummary: Codable, Hashable, Sendable {
         self.containers = containers
     }
 
-    static let unavailable = ContainerSummary(
+    public static let unavailable = ContainerSummary(
         runtime: nil,
         availability: .unavailable,
         errorDetail: nil,
         containers: []
     )
 
-    var hasRuntime: Bool {
+    public var hasRuntime: Bool {
         availability != .unavailable && runtime != nil
     }
 
-    var totalCount: Int {
+    public var totalCount: Int {
         containers.count
     }
 
-    var runningCount: Int {
+    public var runningCount: Int {
         containers.filter(\.state.isRunning).count
     }
 
-    var pausedCount: Int {
+    public var pausedCount: Int {
         containers.filter { $0.state == .paused }.count
     }
 
-    var abnormalCount: Int {
+    public var abnormalCount: Int {
         containers.filter { $0.state.isAbnormal || $0.isUnhealthy }.count
     }
 
-    var stoppedCount: Int {
+    public var stoppedCount: Int {
         containers.filter { !$0.state.isRunning && $0.state != .paused && !$0.state.isAbnormal }.count
     }
 }
@@ -627,14 +627,14 @@ struct ContainerSummary: Codable, Hashable, Sendable {
 // MARK: - GPU Monitoring Models (iGPU & dGPU)
 
 /// GPU hardware vendor classification.
-enum GPUVendor: String, Codable, Hashable, Sendable {
+public enum GPUVendor: String, Codable, Hashable, Sendable {
     case apple
     case intel
     case amd
     case nvidia
     case other
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .apple: return "Apple"
         case .intel: return "Intel"
@@ -646,12 +646,12 @@ enum GPUVendor: String, Codable, Hashable, Sendable {
 }
 
 /// Integrated GPU (核显) vs Discrete GPU (独显) classification.
-enum GPUKind: String, Codable, Hashable, Sendable {
+public enum GPUKind: String, Codable, Hashable, Sendable {
     case integrated
     case discrete
     case unknown
 
-    var displayLabel: String {
+    public var displayLabel: String {
         switch self {
         case .integrated: return "核显"
         case .discrete: return "独显"
@@ -661,7 +661,7 @@ enum GPUKind: String, Codable, Hashable, Sendable {
 }
 
 /// Telemetry source used to collect live GPU utilization on the remote Linux host.
-enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
+public enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
     case intelGpuTop
     case drmFdinfo
     case intelRc6
@@ -670,7 +670,7 @@ enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
     case iokit
     case freqOnly
 
-    var badgeLabel: String {
+    public var badgeLabel: String {
         switch self {
         case .intelGpuTop: return "PMU"
         case .drmFdinfo: return "DRM"
@@ -684,12 +684,12 @@ enum GPUTelemetrySource: String, Codable, Hashable, Sendable {
 }
 
 /// Per-engine GPU busy percentage (e.g., Intel Render/3D, Video QSV/VAAPI, Video Enhance, Copy, Compute).
-struct GPUEngineMetric: Identifiable, Codable, Hashable, Sendable {
-    var id: String
-    var name: String
-    var utilizationPercent: Double
+public struct GPUEngineMetric: Identifiable, Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var utilizationPercent: Double
 
-    init(id: String, name: String, utilizationPercent: Double) {
+    public init(id: String, name: String, utilizationPercent: Double) {
         self.id = id
         self.name = name
         self.utilizationPercent = utilizationPercent
@@ -697,27 +697,27 @@ struct GPUEngineMetric: Identifiable, Codable, Hashable, Sendable {
 }
 
 /// Real-time telemetry for a single detected GPU (integrated or discrete).
-struct GPUDeviceMetrics: Identifiable, Codable, Hashable, Sendable {
-    var id: String
-    var cardName: String?
-    var name: String
-    var vendor: GPUVendor
-    var kind: GPUKind
-    var driver: String?
-    var sriovVFCount: Int?
-    var utilizationPercent: Double?
-    var engines: [GPUEngineMetric]
-    var memoryUsedBytes: UInt64?
-    var memoryTotalBytes: UInt64?
-    var memoryIsShared: Bool
-    var temperatureCelsius: Double?
-    var powerWatts: Double?
-    var clockMHz: Double?
-    var maxClockMHz: Double?
-    var telemetrySource: GPUTelemetrySource
-    var telemetryNote: String?
+public struct GPUDeviceMetrics: Identifiable, Codable, Hashable, Sendable {
+    public var id: String
+    public var cardName: String?
+    public var name: String
+    public var vendor: GPUVendor
+    public var kind: GPUKind
+    public var driver: String?
+    public var sriovVFCount: Int?
+    public var utilizationPercent: Double?
+    public var engines: [GPUEngineMetric]
+    public var memoryUsedBytes: UInt64?
+    public var memoryTotalBytes: UInt64?
+    public var memoryIsShared: Bool
+    public var temperatureCelsius: Double?
+    public var powerWatts: Double?
+    public var clockMHz: Double?
+    public var maxClockMHz: Double?
+    public var telemetrySource: GPUTelemetrySource
+    public var telemetryNote: String?
 
-    init(
+    public init(
         id: String,
         cardName: String? = nil,
         name: String,
@@ -757,27 +757,27 @@ struct GPUDeviceMetrics: Identifiable, Codable, Hashable, Sendable {
         self.telemetryNote = telemetryNote
     }
 
-    var memoryUsedPercent: Double? {
+    public var memoryUsedPercent: Double? {
         guard let used = memoryUsedBytes, let total = memoryTotalBytes, total > 0 else { return nil }
         return min(100.0, max(0.0, (Double(used) / Double(total)) * 100.0))
     }
 }
 
 /// Host-level GPU monitoring summary (empty when the host has no real GPU).
-struct GPUSummary: Codable, Hashable, Sendable {
-    var devices: [GPUDeviceMetrics]
+public struct GPUSummary: Codable, Hashable, Sendable {
+    public var devices: [GPUDeviceMetrics]
 
-    init(devices: [GPUDeviceMetrics] = []) {
+    public init(devices: [GPUDeviceMetrics] = []) {
         self.devices = devices
     }
 
-    static let empty = GPUSummary(devices: [])
+    public static let empty = GPUSummary(devices: [])
 
-    var hasGPU: Bool {
+    public var hasGPU: Bool {
         !devices.isEmpty
     }
 
-    var maxUtilizationPercent: Double? {
+    public var maxUtilizationPercent: Double? {
         devices.compactMap(\.utilizationPercent).max()
     }
 }
@@ -785,21 +785,21 @@ struct GPUSummary: Codable, Hashable, Sendable {
 // MARK: - Metric Snapshot & Compact Time-Series Point
 
 /// Complete point-in-time metric snapshot for one server.
-struct MetricSnapshot: Codable, Hashable, Sendable {
-    var timestamp: Date
-    var uptimeSeconds: Double
-    var latencyMs: Double?
-    var cpu: CpuMetrics
-    var memory: MemoryMetrics
-    var network: NetworkMetrics
-    var diskMounts: [DiskMountMetrics]
-    var diskIO: DiskIOMetrics
-    var processSummary: ProcessThreadSummary
-    var topProcesses: [ProcessEntry]
-    var containers: ContainerSummary
-    var gpus: GPUSummary
+public struct MetricSnapshot: Codable, Hashable, Sendable {
+    public var timestamp: Date
+    public var uptimeSeconds: Double
+    public var latencyMs: Double?
+    public var cpu: CpuMetrics
+    public var memory: MemoryMetrics
+    public var network: NetworkMetrics
+    public var diskMounts: [DiskMountMetrics]
+    public var diskIO: DiskIOMetrics
+    public var processSummary: ProcessThreadSummary
+    public var topProcesses: [ProcessEntry]
+    public var containers: ContainerSummary
+    public var gpus: GPUSummary
 
-    init(
+    public init(
         timestamp: Date = Date(),
         uptimeSeconds: Double,
         latencyMs: Double? = nil,
@@ -827,14 +827,14 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
         self.gpus = gpus
     }
 
-    func filteredDiskMounts(showAll: Bool) -> [DiskMountMetrics] {
+    public func filteredDiskMounts(showAll: Bool) -> [DiskMountMetrics] {
         if showAll {
             return diskMounts
         }
         return diskMounts.filter { !$0.isSystemPseudo }
     }
 
-    func toTimeSeriesPoint(includeVirtualNetwork: Bool = false) -> TimeSeriesPoint {
+    public func toTimeSeriesPoint(includeVirtualNetwork: Bool = false) -> TimeSeriesPoint {
         TimeSeriesPoint(
             timestamp: timestamp,
             cpuTotal: cpu.totalPercent,
@@ -855,24 +855,24 @@ struct MetricSnapshot: Codable, Hashable, Sendable {
 }
 
 /// Compact scalar-only sample stored in the 15-minute in-memory `RingBuffer` (~120 bytes).
-struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
-    var id: Date { timestamp }
-    let timestamp: Date
-    let cpuTotal: Double
-    let cpuUser: Double
-    let cpuSystem: Double
-    let cpuIowait: Double
-    let load1: Double
-    let memUsedPercent: Double
-    let memCachedPercent: Double
-    let swapUsedPercent: Double
-    let netRxBytesPerSec: Double
-    let netTxBytesPerSec: Double
-    let diskReadBytesPerSec: Double
-    let diskWriteBytesPerSec: Double
-    let gpuUtilPercent: Double?
+public struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
+    public var id: Date { timestamp }
+    public let timestamp: Date
+    public let cpuTotal: Double
+    public let cpuUser: Double
+    public let cpuSystem: Double
+    public let cpuIowait: Double
+    public let load1: Double
+    public let memUsedPercent: Double
+    public let memCachedPercent: Double
+    public let swapUsedPercent: Double
+    public let netRxBytesPerSec: Double
+    public let netTxBytesPerSec: Double
+    public let diskReadBytesPerSec: Double
+    public let diskWriteBytesPerSec: Double
+    public let gpuUtilPercent: Double?
 
-    init(
+    public init(
         timestamp: Date,
         cpuTotal: Double,
         cpuUser: Double,
@@ -908,16 +908,16 @@ struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
 // MARK: - Connection Lifecycle & Host Key Verification
 
 /// Challenge surfaced to the user when connecting to a host absent from `~/.ssh/known_hosts`.
-struct HostKeyChallenge: Identifiable, Codable, Hashable, Sendable {
-    let id: UUID
-    let serverId: UUID
-    let host: String
-    let port: Int
-    let keyType: String
-    let fingerprintSHA256: String
-    let publicKeyLine: String
+public struct HostKeyChallenge: Identifiable, Codable, Hashable, Sendable {
+    public let id: UUID
+    public let serverId: UUID
+    public let host: String
+    public let port: Int
+    public let keyType: String
+    public let fingerprintSHA256: String
+    public let publicKeyLine: String
 
-    init(
+    public init(
         id: UUID = UUID(),
         serverId: UUID,
         host: String,
@@ -937,7 +937,7 @@ struct HostKeyChallenge: Identifiable, Codable, Hashable, Sendable {
 }
 
 /// Live connection state of a single server's SSH monitoring session.
-enum ServerConnectionState: Equatable, Hashable, Sendable {
+public enum ServerConnectionState: Equatable, Hashable, Sendable {
     case disconnected
     case connecting
     case connected
@@ -945,12 +945,12 @@ enum ServerConnectionState: Equatable, Hashable, Sendable {
     case awaitingHostKey(HostKeyChallenge)
     case failed(String)
 
-    var isConnected: Bool {
+    public var isConnected: Bool {
         if case .connected = self { return true }
         return false
     }
 
-    var isConnectingOrReconnecting: Bool {
+    public var isConnectingOrReconnecting: Bool {
         switch self {
         case .connecting, .reconnecting:
             return true
@@ -959,7 +959,7 @@ enum ServerConnectionState: Equatable, Hashable, Sendable {
         }
     }
 
-    var statusLabel: String {
+    public var statusLabel: String {
         switch self {
         case .disconnected:
             return "未连接"
@@ -976,7 +976,7 @@ enum ServerConnectionState: Equatable, Hashable, Sendable {
         }
     }
 
-    var errorDetail: String? {
+    public var errorDetail: String? {
         switch self {
         case .reconnecting(_, _, let lastError):
             return lastError
@@ -993,17 +993,17 @@ enum ServerConnectionState: Equatable, Hashable, Sendable {
 /// Main-actor observable state container for a single monitored server.
 @Observable
 @MainActor
-final class ServerRuntimeState: Identifiable {
-    @ObservationIgnored nonisolated let id: UUID
-    var config: ServerConfig
-    var connectionState: ServerConnectionState
-    var staticInfo: StaticSystemInfo?
-    var latestSnapshot: MetricSnapshot?
-    var history: RingBuffer<TimeSeriesPoint>
-    var lastUpdated: Date?
-    var isVisibleInDetail: Bool
+public final class ServerRuntimeState: Identifiable {
+    @ObservationIgnored public nonisolated let id: UUID
+    public var config: ServerConfig
+    public var connectionState: ServerConnectionState
+    public var staticInfo: StaticSystemInfo?
+    public var latestSnapshot: MetricSnapshot?
+    public var history: RingBuffer<TimeSeriesPoint>
+    public var lastUpdated: Date?
+    public var isVisibleInDetail: Bool
 
-    init(
+    public init(
         config: ServerConfig,
         connectionState: ServerConnectionState = .disconnected,
         staticInfo: StaticSystemInfo? = nil,
@@ -1022,13 +1022,13 @@ final class ServerRuntimeState: Identifiable {
         self.isVisibleInDetail = isVisibleInDetail
     }
 
-    func applySnapshot(_ snapshot: MetricSnapshot, point: TimeSeriesPoint? = nil) {
+    public func applySnapshot(_ snapshot: MetricSnapshot, point: TimeSeriesPoint? = nil) {
         latestSnapshot = snapshot
         lastUpdated = snapshot.timestamp
         history.append(point ?? snapshot.toTimeSeriesPoint())
     }
 
-    func resetRuntimeData(clearHistory: Bool = false) {
+    public func resetRuntimeData(clearHistory: Bool = false) {
         staticInfo = nil
         latestSnapshot = nil
         lastUpdated = nil

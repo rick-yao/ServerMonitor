@@ -7,6 +7,7 @@ struct SSHMonitorSessionFactory: SSHSessionFactory, Sendable {
     private let parserFactory: @Sendable () -> any MetricsFrameParsing
     private let keychainStore: any KeychainStoring
     private let hostKeyVerifier: any HostKeyVerifying
+    private let managedKeyManager: any ManagedSSHKeyManaging
     private let includeVirtualNetwork: @Sendable () -> Bool
 
     init(
@@ -14,12 +15,14 @@ struct SSHMonitorSessionFactory: SSHSessionFactory, Sendable {
         parserFactory: @escaping @Sendable () -> any MetricsFrameParsing,
         keychainStore: any KeychainStoring = KeychainService(),
         hostKeyVerifier: any HostKeyVerifying = HostKeyVerifier(),
+        managedKeyManager: any ManagedSSHKeyManaging = ManagedSSHKeyService(),
         includeVirtualNetwork: @escaping @Sendable () -> Bool = { false }
     ) {
         self.scriptProvider = scriptProvider
         self.parserFactory = parserFactory
         self.keychainStore = keychainStore
         self.hostKeyVerifier = hostKeyVerifier
+        self.managedKeyManager = managedKeyManager
         self.includeVirtualNetwork = includeVirtualNetwork
     }
 
@@ -44,6 +47,7 @@ struct SSHMonitorSessionFactory: SSHSessionFactory, Sendable {
             metricsParser: parserFactory(),
             keychainStore: keychainStore,
             hostKeyVerifier: hostKeyVerifier,
+            managedKeyManager: managedKeyManager,
             includeVirtualNetwork: includeVirtualNetwork
         )
     }

@@ -4,14 +4,14 @@ import Foundation
 ///
 /// Avoids `String(format:)` (which bridges through Objective-C `NSString` / `CFStringCreateWithFormat`)
 /// and per-call `Locale`/`FormatStyle` allocations on hot UI and telemetry formatting paths.
-enum MetricFormatters {
+public enum MetricFormatters {
     private static let binaryUnits = ["B", "KB", "MB", "GB", "TB", "PB"]
     private static let bitSpeedUnits = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"]
     private static let byteSpeedUnits = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"]
 
     /// Pure-Swift fixed-point ASCII decimal formatter matching `%.Nf` semantics without `NSString` bridging.
     @inline(__always)
-    static func formatFixed(_ value: Double, decimals: Int) -> String {
+    public static func formatFixed(_ value: Double, decimals: Int) -> String {
         guard value.isFinite else {
             return decimals <= 0 ? "0" : "0." + String(repeating: "0", count: decimals)
         }
@@ -91,12 +91,12 @@ enum MetricFormatters {
 
     /// Formats a byte count using base-1024 units (`B`, `KB`, `MB`, `GB`, `TB`, `PB`).
     @inline(__always)
-    static func formatBytes(_ bytes: UInt64) -> String {
+    public static func formatBytes(_ bytes: UInt64) -> String {
         formatBytes(Double(bytes))
     }
 
     /// Formats a floating-point byte count using base-1024 units.
-    static func formatBytes(_ bytes: Double) -> String {
+    public static func formatBytes(_ bytes: Double) -> String {
         guard bytes.isFinite, bytes > 0 else { return "0 B" }
         var value = bytes
         var unitIndex = 0
@@ -115,7 +115,7 @@ enum MetricFormatters {
     }
 
     /// Formats throughput (`bytesPerSec`) as either `KB/s / MB/s` or `Kbps / Mbps`.
-    static func formatSpeed(_ bytesPerSec: Double, unit: SpeedUnit = .bytesPerSec) -> String {
+    public static func formatSpeed(_ bytesPerSec: Double, unit: SpeedUnit = .bytesPerSec) -> String {
         guard bytesPerSec.isFinite, bytesPerSec > 0 else {
             return unit == .bytesPerSec ? "0 B/s" : "0 bps"
         }
@@ -147,14 +147,14 @@ enum MetricFormatters {
 
     /// Formats a percentage clamped to `[0, 100]` (or raw value if >100 for multi-core CPU processes).
     @inline(__always)
-    static func formatPercent(_ value: Double, decimals: Int = 1, clampTo100: Bool = false) -> String {
+    public static func formatPercent(_ value: Double, decimals: Int = 1, clampTo100: Bool = false) -> String {
         guard value.isFinite else { return "0.0%" }
         let adjusted = clampTo100 ? min(100, max(0, value)) : max(0, value)
         return "\(formatFixed(adjusted, decimals: max(0, decimals)))%"
     }
 
     /// Formats Linux uptime seconds in concise Simplified Chinese (e.g. `14 天 6 小时 23 分`).
-    static func formatUptime(_ seconds: Double) -> String {
+    public static func formatUptime(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "--" }
         let totalSeconds = Int(seconds)
         if totalSeconds < 60 {
@@ -175,7 +175,7 @@ enum MetricFormatters {
 
     /// Formats SSH/network latency in milliseconds.
     @inline(__always)
-    static func formatLatency(_ ms: Double?) -> String {
+    public static func formatLatency(_ ms: Double?) -> String {
         guard let ms, ms.isFinite, ms >= 0 else { return "--" }
         if ms < 10 {
             return "\(formatFixed(ms, decimals: 1)) ms"
@@ -184,7 +184,7 @@ enum MetricFormatters {
     }
 
     /// Formats integer counts (processes, threads, cores) with ASCII comma grouping (zero Locale overhead).
-    static func formatCount(_ count: Int) -> String {
+    public static func formatCount(_ count: Int) -> String {
         let isNeg = count < 0
         var n: UInt64 = count == Int.min ? UInt64(Int.max) &+ 1 : UInt64(abs(count))
         if n < 1_000 {
@@ -226,7 +226,7 @@ enum MetricFormatters {
 
     /// Formats load averages as `0.42 / 0.38 / 0.31`.
     @inline(__always)
-    static func formatLoadAverage(_ load1: Double, _ load5: Double, _ load15: Double) -> String {
+    public static func formatLoadAverage(_ load1: Double, _ load5: Double, _ load15: Double) -> String {
         "\(formatFixed(load1, decimals: 2)) / \(formatFixed(load5, decimals: 2)) / \(formatFixed(load15, decimals: 2))"
     }
 }
@@ -234,36 +234,36 @@ enum MetricFormatters {
 // MARK: - Top-Level Convenience Functions
 
 @inline(__always)
-func formatBytes(_ bytes: UInt64) -> String {
+public func formatBytes(_ bytes: UInt64) -> String {
     MetricFormatters.formatBytes(bytes)
 }
 
 @inline(__always)
-func formatBytes(_ bytes: Double) -> String {
+public func formatBytes(_ bytes: Double) -> String {
     MetricFormatters.formatBytes(bytes)
 }
 
 @inline(__always)
-func formatSpeed(_ bytesPerSec: Double, unit: SpeedUnit = .bytesPerSec) -> String {
+public func formatSpeed(_ bytesPerSec: Double, unit: SpeedUnit = .bytesPerSec) -> String {
     MetricFormatters.formatSpeed(bytesPerSec, unit: unit)
 }
 
 @inline(__always)
-func formatPercent(_ value: Double, decimals: Int = 1) -> String {
+public func formatPercent(_ value: Double, decimals: Int = 1) -> String {
     MetricFormatters.formatPercent(value, decimals: decimals)
 }
 
 @inline(__always)
-func formatUptime(_ seconds: Double) -> String {
+public func formatUptime(_ seconds: Double) -> String {
     MetricFormatters.formatUptime(seconds)
 }
 
 @inline(__always)
-func formatLatency(_ ms: Double?) -> String {
+public func formatLatency(_ ms: Double?) -> String {
     MetricFormatters.formatLatency(ms)
 }
 
 @inline(__always)
-func formatCount(_ count: Int) -> String {
+public func formatCount(_ count: Int) -> String {
     MetricFormatters.formatCount(count)
 }

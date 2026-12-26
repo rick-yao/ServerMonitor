@@ -2,11 +2,11 @@ import Foundation
 import Darwin
 
 /// Errors thrown when a collector frame cannot be parsed at all.
-enum MetricsParserError: Error, LocalizedError, Equatable, Sendable {
+public enum MetricsParserError: Error, LocalizedError, Equatable, Sendable {
     case emptyInput
     case missingSections
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .emptyInput:
             return "采集帧内容为空"
@@ -28,7 +28,7 @@ enum MetricsParserError: Error, LocalizedError, Equatable, Sendable {
 /// - Inline ASCII integer / floating-point parsers (zero intermediate `[Substring]`/`String` arrays)
 /// - Flat indexed per-core CPU storage (zero Dictionary hashing or `keys.sorted()` per frame)
 /// - Stack-local `MemInfo` accumulators (zero `[String: UInt64]` Dictionary per frame)
-actor LinuxMetricsParser: MetricsFrameParsing {
+public actor LinuxMetricsParser: MetricsFrameParsing {
     // MARK: - Internal Counter Types
 
     private struct CpuJiffies: Sendable {
@@ -197,13 +197,13 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         "configfs", "fusectl", "binfmt_misc", "ramfs", "rpc_pipefs", "bpf"
     ]
 
-    init() {
+    public init() {
         scratchDiskRows.reserveCapacity(16)
     }
 
     // MARK: - MetricsFrameParsing
 
-    func resetState() {
+    public func resetState() {
         previousRemoteTimestampMs = nil
         previousUptimeSeconds = nil
         previousLocalTimestamp = nil
@@ -224,7 +224,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
 
     // MARK: - One-Shot Static Header Parser
 
-    nonisolated func parseStaticHeader(_ rawText: String, sshTargetHost: String) throws -> StaticSystemInfo {
+    public nonisolated func parseStaticHeader(_ rawText: String, sshTargetHost: String) throws -> StaticSystemInfo {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw MetricsParserError.emptyInput
@@ -263,7 +263,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
 
     // MARK: - Hot-Path Single-Pass UTF-8 Metric Frame Parser
 
-    func parseMetricFrame(
+    public func parseMetricFrame(
         _ rawText: String,
         timestamp: Date,
         latencyMs: Double?,
@@ -812,7 +812,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
 
     // MARK: - Zero-Allocation ASCII Classification Helpers
 
-    nonisolated static func isVirtualInterface(_ name: String) -> Bool {
+    public nonisolated static func isVirtualInterface(_ name: String) -> Bool {
         var copy = name
         return copy.withUTF8 { buf in
             guard let base = buf.baseAddress, buf.count >= 2 else { return false }
@@ -849,7 +849,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         }
     }
 
-    nonisolated static func isSystemPseudoFilesystem(device: String, filesystem: String) -> Bool {
+    public nonisolated static func isSystemPseudoFilesystem(device: String, filesystem: String) -> Bool {
         let lowerFS = filesystem.lowercased()
         let lowerDev = device.lowercased()
 
@@ -2215,7 +2215,7 @@ actor LinuxMetricsParser: MetricsFrameParsing {
         return (used, limit)
     }
 
-    nonisolated static func parseHumanByteSize(_ raw: String) -> UInt64? {
+    public nonisolated static func parseHumanByteSize(_ raw: String) -> UInt64? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "--", trimmed.lowercased() != "n/a" else {
             return nil
