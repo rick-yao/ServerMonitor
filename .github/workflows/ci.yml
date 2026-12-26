@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify VERSION matches project.yml
+        run: |
+          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          YML_VERSION="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' project.yml | head -n 1)"
+          echo "VERSION file: $FILE_VERSION"
+          echo "project.yml MARKETING_VERSION: $YML_VERSION"
+          if [ -z "$FILE_VERSION" ] || [ "$FILE_VERSION" != "$YML_VERSION" ]; then
+            echo "::error::VERSION ($FILE_VERSION) does not match project.yml MARKETING_VERSION ($YML_VERSION)"
+            exit 1
+          fi
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Show toolchain info
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -project ServerMonitor.xcodeproj \
+            -scheme ServerMonitor \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedData
+
+      - name: Build Release app
+        run: |
+          xcodebuild build \
+            -project ServerMonitor.xcodeproj \
+            -scheme ServerMonitor \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedData
+
+      - name: Verify Release bundle
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release/ServerMonitor.app"
+          test -x "$APP_PATH/Contents/MacOS/ServerMonitor"
+          test -f "$APP_PATH/Contents/Resources/AppIcon.icns"
+          APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          echo "Built ServerMonitor.app version: $APP_VER"
+          if otool -L "$APP_PATH/Contents/MacOS/ServerMonitor" | grep -qi Charts; then
+            echo "::error::Unexpected linkage to Charts.framework"
+            exit 1
+          fi

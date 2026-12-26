@@ -186,6 +186,13 @@ final class AppKitMenuBarPopoverController: NSViewController {
         titleLabel.textColor = .labelColor
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        let version = AppVersion.current
+        let versionLabel = NSTextField(labelWithString: version.shortTag)
+        versionLabel.font = AppKitTypography.popoverBadge
+        versionLabel.textColor = .tertiaryLabelColor
+        versionLabel.toolTip = "版本 \(version.detailedString)"
+        versionLabel.translatesAutoresizingMaskIntoConstraints = false
+
         demoBadge.translatesAutoresizingMaskIntoConstraints = false
 
         onlineCountLabel.font = AppKitTypography.popoverBadge
@@ -193,7 +200,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         onlineCountLabel.alignment = .right
         onlineCountLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [iconView, titleLabel, demoBadge, NSView(), onlineCountLabel])
+        let stack = NSStackView(views: [iconView, titleLabel, versionLabel, demoBadge, NSView(), onlineCountLabel])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 7

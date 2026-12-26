@@ -25,7 +25,7 @@ struct SettingsView: View {
                     Label("菜单栏", systemImage: "menubar.rectangle")
                 }
         }
-        .frame(width: 520, height: 430)
+        .frame(width: 520, height: 470)
         .onAppear {
             store.refreshLaunchAtLoginStatus()
         }
@@ -105,6 +105,29 @@ struct SettingsView: View {
                 Text("开启后将展示内置的模拟 Debian / Ubuntu 服务器及实时波动指标，不会连接真实主机，也不会覆盖已保存的服务器列表。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("关于") {
+                let version = AppVersion.current
+                HStack(spacing: 10) {
+                    if let appIcon = NSApp.applicationIconImage {
+                        Image(nsImage: appIcon)
+                            .resizable()
+                            .frame(width: 32, height: 32)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ServerMonitor")
+                            .font(.subheadline.weight(.semibold))
+                        Text("macOS 无代理 Linux 服务器实时监控工具")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(version.detailedString)
+                        .font(AppTypography.codeMeta)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
             }
         }
         .formStyle(.grouped)

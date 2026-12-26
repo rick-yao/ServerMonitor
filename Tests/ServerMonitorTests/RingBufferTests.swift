@@ -520,4 +520,11 @@ struct MonitorStoreTests {
         #expect(agentStore.servers[0].latestSnapshot?.containers.totalCount == sample.containers.totalCount)
         #expect(agentStore.servers[0].latestSnapshot?.cpu.totalPercent == sample.cpu.totalPercent)
     }
+
+    @Test("AppVersion formats shortTag and detailedString cleanly")
+    func appVersionFormatting() {
+        let v = AppVersion(shortVersion: "1.0", buildNumber: "1")
+        #expect(v.shortTag == "v1.0")
+        #expect(v.detailedString == "1.0 (Build 1)")
+    }
 }

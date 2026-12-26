@@ -2,8 +2,7 @@ name: ServerMonitor
 options:
   bundleIdPrefix: com.servermonitor
   deploymentTarget:
-    macOS: "27.0"
-  xcodeVersion: "27.2"
+    macOS: "15.0"
   generateEmptyDirectories: false
   defaultConfig: Debug
 
@@ -11,10 +10,10 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    MACOSX_DEPLOYMENT_TARGET: "27.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
     COMBINE_HIDPI_IMAGES: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
