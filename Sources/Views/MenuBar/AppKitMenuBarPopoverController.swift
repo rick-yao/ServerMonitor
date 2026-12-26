@@ -109,61 +109,44 @@ final class AppKitMenuBarPopoverController: NSViewController {
     }
 
     func rebuildContent() {
-        onlineCountLabel.stringValue = "\(store.onlineCount)/\(store.servers.count) 在线"
+        let pinnedServer = store.explicitlyPinnedServer
+        if let pinned = pinnedServer {
+            onlineCountLabel.stringValue = pinned.connectionState.shortBadgeLabel
+            onlineCountLabel.textColor = connectionColor(pinned.connectionState)
+        } else {
+            onlineCountLabel.stringValue = store.servers.isEmpty ? "0 台主机" : "未置顶"
+            onlineCountLabel.textColor = .secondaryLabelColor
+        }
         demoBadge.isHidden = !store.settings.demoModeEnabled
-        reconnectAllButton.isEnabled = !store.servers.isEmpty
+        reconnectAllButton.isEnabled = pinnedServer != nil || !store.servers.isEmpty
 
         for view in bodyContainer.arrangedSubviews {
             bodyContainer.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
 
-        let orderedServers = store.groupedServers.flatMap(\.servers)
-        if orderedServers.isEmpty {
+        if store.servers.isEmpty {
             bodyContainer.addArrangedSubview(makeEmptyStateView())
+        } else if let pinned = pinnedServer {
+            let cardWrapper = NSView()
+            cardWrapper.translatesAutoresizingMaskIntoConstraints = false
+            let card = makePinnedSpotlightCard(for: pinned)
+            cardWrapper.addSubview(card)
+            NSLayoutConstraint.activate([
+                card.topAnchor.constraint(equalTo: cardWrapper.topAnchor, constant: 10),
+                card.leadingAnchor.constraint(equalTo: cardWrapper.leadingAnchor, constant: 10),
+                card.trailingAnchor.constraint(equalTo: cardWrapper.trailingAnchor, constant: -10),
+                card.bottomAnchor.constraint(equalTo: cardWrapper.bottomAnchor, constant: -10),
+                cardWrapper.widthAnchor.constraint(equalToConstant: popoverWidth)
+            ])
+            bodyContainer.addArrangedSubview(cardWrapper)
         } else {
-            let pinnedServer = store.explicitlyPinnedServer
-            let unpinnedServers: [ServerRuntimeState] = if let pinnedID = pinnedServer?.id {
-                orderedServers.filter { $0.id != pinnedID }
-            } else {
-                orderedServers
-            }
-
-            if let pinned = pinnedServer {
-                let cardWrapper = NSView()
-                cardWrapper.translatesAutoresizingMaskIntoConstraints = false
-                let card = makePinnedSpotlightCard(for: pinned)
-                cardWrapper.addSubview(card)
-                NSLayoutConstraint.activate([
-                    card.topAnchor.constraint(equalTo: cardWrapper.topAnchor, constant: 10),
-                    card.leadingAnchor.constraint(equalTo: cardWrapper.leadingAnchor, constant: 10),
-                    card.trailingAnchor.constraint(equalTo: cardWrapper.trailingAnchor, constant: -10),
-                    card.bottomAnchor.constraint(equalTo: cardWrapper.bottomAnchor, constant: -10),
-                    cardWrapper.widthAnchor.constraint(equalToConstant: popoverWidth)
-                ])
-                bodyContainer.addArrangedSubview(cardWrapper)
-
-                if !unpinnedServers.isEmpty {
-                    bodyContainer.addArrangedSubview(makeSeparator())
-                }
-            } else {
-                bodyContainer.addArrangedSubview(makePinHintBanner())
-                bodyContainer.addArrangedSubview(makeSeparator())
-            }
-
-            if !unpinnedServers.isEmpty {
-                bodyContainer.addArrangedSubview(
-                    makeUnpinnedListSection(
-                        servers: unpinnedServers,
-                        hasPinnedHeader: pinnedServer != nil
-                    )
-                )
-            }
+            bodyContainer.addArrangedSubview(makeUnpinnedPromptView())
         }
 
         view.layoutSubtreeIfNeeded()
         let fitting = view.fittingSize
-        let targetSize = NSSize(width: popoverWidth, height: max(120, min(640, fitting.height)))
+        let targetSize = NSSize(width: popoverWidth, height: max(120, min(520, fitting.height)))
         if abs(preferredContentSize.height - targetSize.height) > 1 || preferredContentSize.width != targetSize.width {
             preferredContentSize = targetSize
         }
@@ -214,7 +197,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         footer.translatesAutoresizingMaskIntoConstraints = false
 
         let openBtn = makeToolbarButton(title: "打开主窗口", symbol: "macwindow", action: #selector(handleOpenMainWindow))
-        reconnectAllButton.title = "全部重连"
+        reconnectAllButton.title = "重连"
         reconnectAllButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .medium))
         reconnectAllButton.imagePosition = .imageLeading
@@ -222,7 +205,7 @@ final class AppKitMenuBarPopoverController: NSViewController {
         reconnectAllButton.controlSize = .small
         reconnectAllButton.font = .systemFont(ofSize: 11, weight: .medium)
         reconnectAllButton.target = self
-        reconnectAllButton.action = #selector(handleReconnectAll)
+        reconnectAllButton.action = #selector(handleReconnectPinnedOrAll)
 
         let settingsBtn = NSButton(title: "设置…", target: self, action: #selector(handleOpenSettings))
         settingsBtn.isBordered = false
@@ -298,35 +281,44 @@ final class AppKitMenuBarPopoverController: NSViewController {
         return wrapper
     }
 
-    private func makePinHintBanner() -> NSView {
-        let banner = AppKitSurfaceView(fillColor: NSColor.labelColor.withAlphaComponent(0.03), cornerRadius: 0)
-        banner.translatesAutoresizingMaskIntoConstraints = false
+    private func makeUnpinnedPromptView() -> NSView {
+        let wrapper = NSView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
 
-        let pinIcon = NSImageView()
-        pinIcon.image = NSImage(systemSymbolName: "pin", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
-        pinIcon.contentTintColor = .secondaryLabelColor
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "pin", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 20, weight: .regular))
+        icon.contentTintColor = .secondaryLabelColor
 
-        let text = NSTextField(wrappingLabelWithString: "点击任意主机右侧的图钉，可将其置顶并优先展示详细运行状态（仅限 1 台）")
-        text.font = .systemFont(ofSize: 10.5)
-        text.textColor = .secondaryLabelColor
-        text.maximumNumberOfLines = 2
+        let title = NSTextField(labelWithString: "尚未置顶服务器")
+        title.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        title.textColor = .labelColor
 
-        let stack = NSStackView(views: [pinIcon, text])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 6
+        let subtitle = NSTextField(wrappingLabelWithString: "在主窗口中点击任意服务器的图钉图标后，即可在此快速查看该主机的实时状态与容器信息。")
+        subtitle.font = .systemFont(ofSize: 11)
+        subtitle.textColor = .secondaryLabelColor
+        subtitle.alignment = .center
+        subtitle.maximumNumberOfLines = 2
+
+        let btn = NSButton(title: "前往主窗口置顶", target: self, action: #selector(handleOpenMainWindow))
+        btn.bezelStyle = .rounded
+        btn.controlSize = .small
+
+        let stack = NSStackView(views: [icon, title, subtitle, btn])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 7
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        banner.addSubview(stack)
+        wrapper.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: banner.topAnchor, constant: 7),
-            stack.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -12),
-            stack.bottomAnchor.constraint(equalTo: banner.bottomAnchor, constant: -7),
-            banner.widthAnchor.constraint(equalToConstant: popoverWidth)
+            stack.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -22),
+            stack.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -20),
+            wrapper.widthAnchor.constraint(equalToConstant: popoverWidth)
         ])
-        return banner
+        return wrapper
     }
 
     // MARK: - Pinned Server Spotlight Card
@@ -800,208 +792,18 @@ final class AppKitMenuBarPopoverController: NSViewController {
         return row
     }
 
-    // MARK: - Unpinned Server List
-
-    private func makeUnpinnedListSection(servers: [ServerRuntimeState], hasPinnedHeader: Bool) -> NSView {
-        let wrapper = NSStackView()
-        wrapper.orientation = .vertical
-        wrapper.alignment = .leading
-        wrapper.spacing = 0
-        wrapper.translatesAutoresizingMaskIntoConstraints = false
-
-        if hasPinnedHeader {
-            let labelWrapper = NSView()
-            labelWrapper.translatesAutoresizingMaskIntoConstraints = false
-            let title = NSTextField(labelWithString: "其他服务器（\(servers.count)）")
-            title.font = .systemFont(ofSize: 10, weight: .medium)
-            title.textColor = .secondaryLabelColor
-            title.translatesAutoresizingMaskIntoConstraints = false
-            labelWrapper.addSubview(title)
-            NSLayoutConstraint.activate([
-                title.topAnchor.constraint(equalTo: labelWrapper.topAnchor, constant: 7),
-                title.leadingAnchor.constraint(equalTo: labelWrapper.leadingAnchor, constant: 12),
-                title.trailingAnchor.constraint(equalTo: labelWrapper.trailingAnchor, constant: -12),
-                title.bottomAnchor.constraint(equalTo: labelWrapper.bottomAnchor, constant: -2),
-                labelWrapper.widthAnchor.constraint(equalToConstant: popoverWidth)
-            ])
-            wrapper.addArrangedSubview(labelWrapper)
-        }
-
-        let listStack = NSStackView()
-        listStack.orientation = .vertical
-        listStack.alignment = .leading
-        listStack.spacing = 3
-        listStack.translatesAutoresizingMaskIntoConstraints = false
-
-        for server in servers {
-            let row = makeServerRow(for: server)
-            listStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-        }
-
-        let maxScrollHeight: CGFloat = hasPinnedHeader ? 210 : 320
-        let estimatedHeight = CGFloat(servers.count) * 44 + 12
-
-        if estimatedHeight > maxScrollHeight {
-            let scroll = NSScrollView()
-            scroll.drawsBackground = false
-            scroll.hasVerticalScroller = true
-            scroll.autohidesScrollers = true
-            scroll.borderType = .noBorder
-            scroll.translatesAutoresizingMaskIntoConstraints = false
-
-            let docView = FlippedContainerView()
-            docView.translatesAutoresizingMaskIntoConstraints = false
-            docView.addSubview(listStack)
-            scroll.documentView = docView
-
-            NSLayoutConstraint.activate([
-                listStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: 6),
-                listStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: 8),
-                listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -8),
-                listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -6),
-                docView.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-                scroll.widthAnchor.constraint(equalToConstant: popoverWidth),
-                scroll.heightAnchor.constraint(equalToConstant: maxScrollHeight)
-            ])
-            wrapper.addArrangedSubview(scroll)
-        } else {
-            let container = NSView()
-            container.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(listStack)
-            NSLayoutConstraint.activate([
-                listStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-                listStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-                listStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-                listStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
-                container.widthAnchor.constraint(equalToConstant: popoverWidth)
-            ])
-            wrapper.addArrangedSubview(container)
-        }
-
-        return wrapper
-    }
-
-    private func makeServerRow(for server: ServerRuntimeState) -> NSView {
-        let rowCard = AppKitHoverCardView(
-            normalFill: .clear,
-            hoverFill: NSColor.labelColor.withAlphaComponent(0.07),
-            normalBorder: .clear,
-            hoverBorder: .clear,
-            cornerRadius: 8,
-            onClick: { [weak self] in
-                self?.onOpenMainWindow(server.id)
-            }
-        )
-        rowCard.translatesAutoresizingMaskIntoConstraints = false
-
-        let dot = AppKitStatusDot(color: connectionColor(server.connectionState), size: 7)
-
-        let nameLabel = NSTextField(labelWithString: server.config.name)
-        nameLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
-        nameLabel.textColor = .labelColor
-        nameLabel.lineBreakMode = .byTruncatingTail
-
-        let topTrailing: NSTextField
-        if server.connectionState.isConnected, let snapshot = server.latestSnapshot {
-            topTrailing = NSTextField(
-                labelWithString: "CPU \(MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 0))  内存 \(MetricFormatters.formatPercent(snapshot.memory.usedPercent, decimals: 0))"
-            )
-            topTrailing.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-            topTrailing.textColor = .labelColor
-        } else {
-            topTrailing = NSTextField(labelWithString: server.connectionState.shortBadgeLabel)
-            topTrailing.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-            topTrailing.textColor = connectionColor(server.connectionState)
-        }
-        topTrailing.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let topLine = NSStackView(views: [dot, nameLabel, NSView(), topTrailing])
-        topLine.orientation = .horizontal
-        topLine.alignment = .centerY
-        topLine.spacing = 6
-
-        let addrLabel = NSTextField(labelWithString: server.config.displayAddress)
-        addrLabel.font = .systemFont(ofSize: 10)
-        addrLabel.textColor = .secondaryLabelColor
-        addrLabel.lineBreakMode = .byTruncatingMiddle
-
-        var bottomViews: [NSView] = [addrLabel, NSView()]
-        if server.connectionState.isConnected, let snapshot = server.latestSnapshot {
-            if snapshot.containers.availability == .ok && snapshot.containers.totalCount > 0 {
-                let cIcon = NSImageView()
-                cIcon.image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 8.5, weight: .regular))
-                cIcon.contentTintColor = snapshot.containers.abnormalCount > 0 ? .systemOrange : .secondaryLabelColor
-
-                let cCount = NSTextField(labelWithString: "\(snapshot.containers.runningCount)/\(snapshot.containers.totalCount)")
-                cCount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-                cCount.textColor = snapshot.containers.abnormalCount > 0 ? .systemOrange : .secondaryLabelColor
-
-                let cGroup = NSStackView(views: [cIcon, cCount])
-                cGroup.orientation = .horizontal
-                cGroup.spacing = 2
-                bottomViews.append(cGroup)
-            }
-
-            let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: store.settings.showVirtualNetworkInterfaces)
-            let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: store.settings.showVirtualNetworkInterfaces)
-            let netAttr = NSMutableAttributedString()
-            let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            netAttr.append(NSAttributedString(string: "↓\(MetricFormatters.formatSpeed(rx, unit: store.settings.speedUnit)) ", attributes: [.font: font, .foregroundColor: NSColor.systemBlue]))
-            netAttr.append(NSAttributedString(string: "↑\(MetricFormatters.formatSpeed(tx, unit: store.settings.speedUnit))", attributes: [.font: font, .foregroundColor: NSColor.systemGreen]))
-            let netLabel = NSTextField(labelWithAttributedString: netAttr)
-            netLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-            bottomViews.append(netLabel)
-        } else if let error = server.connectionState.errorDetail {
-            let errLabel = NSTextField(labelWithString: error)
-            errLabel.font = .systemFont(ofSize: 10)
-            errLabel.textColor = .secondaryLabelColor
-            errLabel.lineBreakMode = .byTruncatingTail
-            bottomViews.append(errLabel)
-        }
-
-        let bottomLine = NSStackView(views: bottomViews)
-        bottomLine.orientation = .horizontal
-        bottomLine.alignment = .centerY
-        bottomLine.spacing = 5
-
-        let textCol = NSStackView(views: [topLine, bottomLine])
-        textCol.orientation = .vertical
-        textCol.alignment = .leading
-        textCol.spacing = 3
-
-        let pinBtn = AppKitActionButton(symbol: "pin", tint: .secondaryLabelColor, tooltip: "置顶到顶部小框（仅可置顶 1 台）") { [weak self] in
-            self?.onTogglePin(server.id)
-        }
-
-        let outer = NSStackView(views: [textCol, pinBtn])
-        outer.orientation = .horizontal
-        outer.alignment = .centerY
-        outer.spacing = 6
-        outer.translatesAutoresizingMaskIntoConstraints = false
-
-        rowCard.addSubview(outer)
-        NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: rowCard.topAnchor, constant: 6),
-            outer.leadingAnchor.constraint(equalTo: rowCard.leadingAnchor, constant: 8),
-            outer.trailingAnchor.constraint(equalTo: rowCard.trailingAnchor, constant: -8),
-            outer.bottomAnchor.constraint(equalTo: rowCard.bottomAnchor, constant: -6),
-            topLine.widthAnchor.constraint(equalTo: textCol.widthAnchor),
-            bottomLine.widthAnchor.constraint(equalTo: textCol.widthAnchor)
-        ])
-
-        return rowCard
-    }
-
     // MARK: - Actions & Styling
 
     @objc private func handleOpenMainWindow() {
         onOpenMainWindow(nil)
     }
 
-    @objc private func handleReconnectAll() {
-        onReconnectAll()
+    @objc private func handleReconnectPinnedOrAll() {
+        if let pinned = store.explicitlyPinnedServer {
+            onReconnectServer(pinned.id)
+        } else {
+            onReconnectAll()
+        }
     }
 
     @objc private func handleOpenSettings() {
