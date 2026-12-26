@@ -140,6 +140,7 @@ struct NetworkModuleView: View {
                 .foregroundStyle(.primary)
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.82)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5.5)
@@ -194,45 +195,68 @@ struct NetworkModuleView: View {
     }
 
     private func trafficTile(title: String, rxText: String, txText: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 3.5) {
             Text(title)
                 .font(AppTypography.microBadge)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             HStack(spacing: 4) {
-                Text("↓\(rxText)")
+                Text("↓")
                     .foregroundStyle(.blue)
-                Spacer(minLength: 2)
-                Text("↑\(txText)")
-                    .foregroundStyle(.green)
+                Text(rxText)
+                    .foregroundStyle(.blue)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
             }
             .font(AppTypography.codeMeta)
             .monospacedDigit()
-            .lineLimit(1)
+            HStack(spacing: 4) {
+                Text("↑")
+                    .foregroundStyle(.green)
+                Text(txText)
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .font(AppTypography.codeMeta)
+            .monospacedDigit()
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 5.5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private func vnstatStrip(_ vnstat: VnstatSummary) -> some View {
-        HStack(spacing: 8) {
-            Text("vnstat")
-                .font(AppTypography.microBadge.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text("今日 ↓\(formatBytes(vnstat.todayRxBytes)) ↑\(formatBytes(vnstat.todayTxBytes))")
-                .font(AppTypography.codeMeta)
-                .monospacedDigit()
-                .lineLimit(1)
-            Spacer(minLength: 2)
-            Text("本月 ↓\(formatBytes(vnstat.monthRxBytes)) ↑\(formatBytes(vnstat.monthTxBytes))")
-                .font(AppTypography.codeMeta)
-                .monospacedDigit()
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("vnstat · 今日")
+                    .font(AppTypography.microBadge.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text("↓\(formatBytes(vnstat.todayRxBytes))  ↑\(formatBytes(vnstat.todayTxBytes))")
+                    .font(AppTypography.codeMeta)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            HStack(spacing: 6) {
+                Text("vnstat · 本月")
+                    .font(AppTypography.microBadge.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text("↓\(formatBytes(vnstat.monthRxBytes))  ↑\(formatBytes(vnstat.monthTxBytes))")
+                    .font(AppTypography.codeMeta)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private func perInterfaceTable(interfaces: [NetworkInterfaceMetrics]) -> some View {

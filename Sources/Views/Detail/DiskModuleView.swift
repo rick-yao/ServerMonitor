@@ -133,12 +133,14 @@ struct DiskModuleView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 Text(formatPercent(mount.usedPercent))
                     .font(AppTypography.metricValueStrong)
                     .foregroundStyle(usageColor)
                     .monospacedDigit()
-                    .frame(width: 52, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
             }
 
             ZStack(alignment: .leading) {

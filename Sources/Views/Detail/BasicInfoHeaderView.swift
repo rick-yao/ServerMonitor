@@ -71,54 +71,30 @@ struct BasicInfoHeaderView: View {
     }
 
     var body: some View {
-        DetailCardContainer(padding: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                // Row 1: Identity + status + primary system badges + controls
+        DetailCardContainer(padding: 11) {
+            VStack(alignment: .leading, spacing: 8) {
+                // Row 1: Identity + status + controls (never crowded by long metadata)
                 HStack(alignment: .center, spacing: 9) {
-                    copyableChip(id: "name", copyValue: runtime.config.name) { isCopied in
-                        HStack(spacing: 5) {
-                            Text(runtime.config.name)
-                                .font(AppTypography.pageTitle)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            if isCopied {
-                                copiedCheckmark
-                            }
-                        }
+                    copyableChip(id: "name", copyValue: runtime.config.name) { _ in
+                        Text(runtime.config.name)
+                            .font(AppTypography.pageTitle)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
                     }
 
                     copyableChip(id: "group", copyValue: runtime.config.displayGroup) { isCopied in
-                        HStack(spacing: 4) {
-                            Text(isCopied ? "已复制" : runtime.config.displayGroup)
-                                .font(AppTypography.microBadge)
-                                .foregroundStyle(isCopied ? Color.green : Color.secondary)
-                            if isCopied {
-                                copiedCheckmark
-                            }
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(
-                            (isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)),
-                            in: Capsule()
-                        )
+                        Text(runtime.config.displayGroup)
+                            .font(AppTypography.microBadge)
+                            .foregroundStyle(isCopied ? Color.green : Color.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                (isCopied ? Color.green.opacity(0.14) : Color.primary.opacity(0.06)),
+                                in: Capsule()
+                            )
                     }
 
                     statusPill
-
-                    if let info = staticInfo {
-                        Divider()
-                            .frame(height: 14)
-
-                        inlineMeta(id: "hostname", icon: "desktopcomputer", text: info.hostname, copyValue: info.hostname)
-                        inlineMeta(id: "os", icon: "opticaldisc", text: info.osDisplayString, copyValue: info.osDisplayString)
-                        inlineMeta(
-                            id: "kernel",
-                            icon: "gearshape.2",
-                            text: "\(info.kernelVersion) · \(info.architecture)",
-                            copyValue: "\(info.kernelVersion) \(info.architecture)"
-                        )
-                    }
 
                     Spacer(minLength: 8)
 
@@ -130,7 +106,7 @@ struct BasicInfoHeaderView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .controlSize(.small)
-                    .frame(width: 185)
+                    .frame(width: 192)
                     .help("切换下方所有实时趋势图的时间窗口")
 
                     let isPinned = store.isServerPinned(runtime.id)
@@ -158,8 +134,19 @@ struct BasicInfoHeaderView: View {
                     }
                 }
 
-                // Row 2: Dense hardware / network / uptime strip
-                HStack(alignment: .center, spacing: 10) {
+                // Row 2+: Auto-wrapping flow layout of copyable metadata items (zero truncation, zero width jump on copy)
+                MetadataFlowLayout(horizontalSpacing: 8, verticalSpacing: 6) {
+                    if let info = staticInfo {
+                        inlineMeta(id: "hostname", icon: "desktopcomputer", text: info.hostname, copyValue: info.hostname)
+                        inlineMeta(id: "os", icon: "opticaldisc", text: info.osDisplayString, copyValue: info.osDisplayString)
+                        inlineMeta(
+                            id: "kernel",
+                            icon: "gearshape.2",
+                            text: "\(info.kernelVersion) · \(info.architecture)",
+                            copyValue: "\(info.kernelVersion) \(info.architecture)"
+                        )
+                    }
+
                     inlineMeta(
                         id: "cpu",
                         icon: "cpu",
@@ -182,9 +169,6 @@ struct BasicInfoHeaderView: View {
                         copyValue: fullIPList.isEmpty ? nil : fullIPList,
                         tooltip: fullIPList.isEmpty ? nil : "点击复制全部 IP：\(fullIPList)"
                     )
-
-                    Spacer(minLength: 8)
-
                     inlineMeta(
                         id: "uptime",
                         icon: "clock",
@@ -202,13 +186,14 @@ struct BasicInfoHeaderView: View {
 
                     let notes = runtime.config.notes.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !notes.isEmpty {
-                        copyableChip(id: "notes", copyValue: notes, tooltip: "点击复制备注：\(notes)") { isCopied in
-                            Image(systemName: isCopied ? "checkmark.circle.fill" : "note.text")
-                                .font(.caption2)
-                                .foregroundStyle(isCopied ? Color.green : Color.secondary)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
-                        }
+                        inlineMeta(
+                            id: "notes",
+                            icon: "note.text",
+                            label: "备注",
+                            text: notes,
+                            copyValue: notes,
+                            tooltip: "点击复制备注：\(notes)"
+                        )
                     }
                 }
             }
@@ -243,12 +228,6 @@ struct BasicInfoHeaderView: View {
         .liquidGlassCapsule(tint: statusColor.opacity(0.16))
     }
 
-    private var copiedCheckmark: some View {
-        Image(systemName: "checkmark.circle.fill")
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(.green)
-    }
-
     @ViewBuilder
     private func copyableChip<Content: View>(
         id: String,
@@ -266,10 +245,42 @@ struct BasicInfoHeaderView: View {
                 copyToPasteboard(value, itemID: id)
             } label: {
                 content(isCopied)
+                    .opacity(isCopied ? 0.28 : 1.0)
                     .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(isHovered && !isCopied ? Color.primary.opacity(0.06) : Color.clear)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(
+                                isCopied
+                                    ? Color.green.opacity(0.14)
+                                    : (isHovered ? Color.primary.opacity(0.075) : Color.clear)
+                            )
                     )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(isCopied ? Color.green.opacity(0.45) : Color.clear, lineWidth: 0.75)
+                            .allowsHitTesting(false)
+                    )
+                    .overlay {
+                        if isCopied {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("已复制")
+                                    .font(AppTypography.microBadge.weight(.semibold))
+                            }
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.regularMaterial, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.green.opacity(0.45), lineWidth: 0.75)
+                            )
+                            .fixedSize()
+                            .allowsHitTesting(false)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.14), value: isCopied)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -295,24 +306,26 @@ struct BasicInfoHeaderView: View {
         tooltip: String? = nil
     ) -> some View {
         copyableChip(id: id, copyValue: copyValue, tooltip: tooltip) { isCopied in
-            HStack(spacing: 4) {
+            HStack(spacing: 4.5) {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : icon)
                     .font(.system(size: 12))
-                    .foregroundStyle(isCopied ? Color.green : Color.secondary.opacity(0.65))
+                    .foregroundStyle(isCopied ? Color.green : Color.secondary.opacity(0.7))
+                    .frame(width: 14, alignment: .center)
                 if let label {
                     Text(label)
                         .font(AppTypography.fieldLabel)
                         .foregroundStyle(.secondary)
                 }
-                Text(isCopied ? "已复制" : text)
+                Text(text)
                     .font(AppTypography.codeMeta)
-                    .foregroundStyle(isCopied ? Color.green : Color.primary.opacity(0.92))
+                    .foregroundStyle(Color.primary.opacity(0.92))
                     .monospacedDigit()
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
     }
 
@@ -329,6 +342,68 @@ struct BasicInfoHeaderView: View {
             if copiedItemID == itemID {
                 copiedItemID = nil
             }
+        }
+    }
+}
+
+/// Auto-wrapping horizontal flow layout so metadata chips wrap cleanly to additional lines
+/// instead of truncating into ellipses when fonts are larger or the window is narrower.
+private struct MetadataFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
+            let size = subview.sizeThatFits(itemProposal)
+
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+
+            usedWidth = max(usedWidth, currentX + size.width)
+            rowHeight = max(rowHeight, size.height)
+            currentX += size.width + horizontalSpacing
+        }
+
+        return CGSize(
+            width: maxWidth.isFinite ? maxWidth : usedWidth,
+            height: currentY + rowHeight
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let itemProposal = ProposedViewSize(width: maxWidth, height: nil)
+            let size = subview.sizeThatFits(itemProposal)
+
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+
+            subview.place(
+                at: CGPoint(x: bounds.minX + currentX, y: bounds.minY + currentY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: min(size.width, maxWidth), height: size.height)
+            )
+
+            rowHeight = max(rowHeight, size.height)
+            currentX += size.width + horizontalSpacing
         }
     }
 }

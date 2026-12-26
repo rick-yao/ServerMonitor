@@ -44,7 +44,7 @@ struct OverviewWallView: View {
     }
 
     private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 290, maximum: 400), spacing: 14, alignment: .top)
+        GridItem(.adaptive(minimum: 330, maximum: 460), spacing: 14, alignment: .top)
     ]
 
     var body: some View {
@@ -395,35 +395,60 @@ private struct ServerOverviewCard: View {
                 statusBadge
             }
 
-            HStack(spacing: 6) {
-                Text(subtitleText)
-                    .font(AppTypography.fieldLabel)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            if let os = server.staticInfo?.osDisplayString, !os.isEmpty {
+                HStack(spacing: 6) {
+                    Text(os)
+                        .font(AppTypography.fieldLabel)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-                if let snapshot = server.latestSnapshot {
-                    HStack(spacing: 3) {
-                        Image(systemName: "clock")
-                            .font(.caption)
-                        Text(MetricFormatters.formatUptime(snapshot.uptimeSeconds))
-                            .monospacedDigit()
+                    if let snapshot = server.latestSnapshot {
+                        uptimeBadge(snapshot.uptimeSeconds)
                     }
-                    .font(AppTypography.codeMeta)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                }
+
+                HStack(spacing: 5) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                    Text(server.config.displayAddress)
+                        .font(AppTypography.codeMeta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Text(server.config.displayAddress)
+                        .font(AppTypography.codeMeta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 8)
+
+                    if let snapshot = server.latestSnapshot {
+                        uptimeBadge(snapshot.uptimeSeconds)
+                    }
                 }
             }
         }
     }
 
-    private var subtitleText: String {
-        if let os = server.staticInfo?.osDisplayString, !os.isEmpty {
-            return "\(os) · \(server.config.displayAddress)"
+    private func uptimeBadge(_ uptimeSeconds: Double) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "clock")
+                .font(.caption)
+            Text(MetricFormatters.formatUptime(uptimeSeconds))
+                .monospacedDigit()
         }
-        return server.config.displayAddress
+        .font(AppTypography.codeMeta)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var statusBadge: some View {
@@ -581,12 +606,13 @@ private struct ServerOverviewCard: View {
     // MARK: - Footer Strip
 
     private var footerSection: some View {
-        HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             if let snapshot = server.latestSnapshot {
                 let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
                 let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
 
-                HStack(spacing: 8) {
+                // Row 1: Network RX / TX
+                HStack(spacing: 12) {
                     Label(
                         MetricFormatters.formatSpeed(rx, unit: settings.speedUnit),
                         systemImage: "arrow.down"
@@ -598,59 +624,69 @@ private struct ServerOverviewCard: View {
                         systemImage: "arrow.up"
                     )
                     .foregroundStyle(.green)
+
+                    Spacer(minLength: 0)
                 }
                 .font(AppTypography.codeMeta)
                 .lineLimit(1)
 
-                Spacer(minLength: 4)
-
+                // Row 2: GPU / Containers / Threads badges (never collides with network speeds)
                 HStack(spacing: 8) {
                     if snapshot.gpus.hasGPU, let gpuPct = snapshot.gpus.maxUtilizationPercent {
-                        HStack(spacing: 3) {
-                            Image(systemName: "display")
-                                .font(.caption2)
-                                .foregroundStyle(gpuPct >= 80 ? .orange : .teal)
-                            Text("GPU \(MetricFormatters.formatPercent(gpuPct, decimals: 0))")
-                                .font(AppTypography.codeMeta)
-                                .foregroundStyle(.secondary)
-                        }
+                        footerMetaPill(
+                            icon: "display",
+                            iconColor: gpuPct >= 80 ? .orange : .teal,
+                            text: "GPU \(MetricFormatters.formatPercent(gpuPct, decimals: 0))"
+                        )
                         .help(snapshot.gpus.devices.map(\.name).joined(separator: ", "))
                     }
 
                     if snapshot.containers.availability == .ok && snapshot.containers.totalCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "shippingbox")
-                                .font(.caption2)
-                                .foregroundStyle(snapshot.containers.abnormalCount > 0 ? .orange : .secondary)
-                            Text("\(snapshot.containers.runningCount)/\(snapshot.containers.totalCount)")
-                                .font(AppTypography.codeMeta)
-                                .foregroundStyle(.secondary)
-                        }
+                        footerMetaPill(
+                            icon: "shippingbox",
+                            iconColor: snapshot.containers.abnormalCount > 0 ? .orange : .secondary,
+                            text: "容器 \(snapshot.containers.runningCount)/\(snapshot.containers.totalCount)"
+                        )
                         .help("容器运行 \(snapshot.containers.runningCount) / 共 \(snapshot.containers.totalCount)")
                     }
 
-                    HStack(spacing: 4) {
-                        Image(systemName: "cpu")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Text("线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))")
-                            .font(AppTypography.codeMeta)
-                            .foregroundStyle(.secondary)
-                    }
+                    footerMetaPill(
+                        icon: "cpu",
+                        iconColor: .secondary,
+                        text: "线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))"
+                    )
+
+                    Spacer(minLength: 0)
                 }
-                .lineLimit(1)
             } else {
-                Text("↓ --  ↑ --")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Text("线程 --")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                HStack {
+                    Text("↓ --  ↑ --")
+                        .font(AppTypography.codeMeta)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Text("线程 --")
+                        .font(AppTypography.codeMeta)
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .opacity(isLive ? 1.0 : 0.6)
         .padding(.top, 2)
+    }
+
+    private func footerMetaPill(icon: String, iconColor: Color, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5))
+                .foregroundStyle(iconColor)
+            Text(text)
+                .font(AppTypography.codeMeta)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Color.primary.opacity(0.045), in: Capsule())
     }
 
     private func usageTint(for percent: Double) -> Color {

@@ -33,26 +33,30 @@ struct CpuModuleView: View {
                         .help("Load Average (1m / 5m / 15m)")
                 }
 
-                // Headline total + compact breakdown strip
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(formatPercent(cpu.totalPercent))
-                        .font(AppTypography.kpiHero)
-                        .foregroundStyle(totalUsageColor)
-                        .monospacedDigit()
-
-                    if let info = staticInfo {
-                        Text(info.coreSummary)
-                            .font(AppTypography.fieldLabel)
-                            .foregroundStyle(.secondary)
+                // Headline total + core summary, followed by dedicated breakdown strip (never cramped in 3-col)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(formatPercent(cpu.totalPercent))
+                            .font(AppTypography.kpiHero)
+                            .foregroundStyle(totalUsageColor)
                             .monospacedDigit()
+
+                        Spacer(minLength: 4)
+
+                        if let info = staticInfo {
+                            Text(info.coreSummary)
+                                .font(AppTypography.codeMeta)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
                     }
 
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 7) {
-                        compactStat(color: .cyan, label: "用", value: formatPercent(cpu.userPercent))
-                        compactStat(color: .orange, label: "系", value: formatPercent(cpu.systemPercent))
+                    HStack(spacing: 10) {
+                        compactStat(color: .cyan, label: "用户", value: formatPercent(cpu.userPercent))
+                        compactStat(color: .orange, label: "系统", value: formatPercent(cpu.systemPercent))
                         compactStat(color: .purple, label: "IO", value: formatPercent(cpu.iowaitPercent))
+                        Spacer(minLength: 0)
                     }
                 }
 
