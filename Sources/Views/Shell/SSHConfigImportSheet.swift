@@ -100,6 +100,8 @@ struct SSHConfigImportSheet: View {
             HStack(spacing: 6) {
                 TextField("SSH 导入", text: $targetGroup)
                     .textFieldStyle(.roundedBorder)
+                    .textContentType(nil)
+                    .autocorrectionDisabled(true)
                     .frame(width: 150)
 
                 Menu {

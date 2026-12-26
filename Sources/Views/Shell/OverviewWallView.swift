@@ -177,6 +177,8 @@ struct OverviewWallView: View {
                     .font(.caption)
                 TextField("筛选卡片…", text: $quickSearchText)
                     .textFieldStyle(.plain)
+                    .textContentType(nil)
+                    .autocorrectionDisabled(true)
                     .font(.callout)
                 if !quickSearchText.isEmpty {
                     Button {

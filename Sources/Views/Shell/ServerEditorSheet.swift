@@ -197,6 +197,8 @@ struct ServerEditorSheet: View {
                             text: $password,
                             prompt: Text(hasStoredPassword ? "钥匙串中已保存密码，输入新密码可覆盖" : "输入密码（仅存入钥匙串）")
                         )
+                        .textContentType(nil)
+                        .autocorrectionDisabled(true)
                         HStack(spacing: 6) {
                             Image(systemName: "key.fill")
                                 .font(.caption2)
@@ -209,6 +211,8 @@ struct ServerEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .textContentType(nil)
+            .autocorrectionDisabled(true)
 
             Divider()
 

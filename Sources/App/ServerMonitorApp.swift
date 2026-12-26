@@ -10,6 +10,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     private var hideObserver: NSObjectProtocol?
     private var unhideObserver: NSObjectProtocol?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        Self.disableSystemAutoFillHeuristics()
+    }
+
+    static func disableSystemAutoFillHeuristics() {
+        UserDefaults.standard.register(defaults: [
+            "NSAutoFillHeuristicControllerEnabled": false
+        ])
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         let appCenter = NotificationCenter.default
@@ -167,6 +177,7 @@ struct ServerMonitorApp: App {
     @State private var store: MonitorStore
 
     init() {
+        AppDelegate.disableSystemAutoFillHeuristics()
         let arguments = ProcessInfo.processInfo.arguments
         let demoSelectIndex = MonitorStore.parseDemoSelectIndex(from: arguments)
         let effectiveArguments = demoSelectIndex != nil && !arguments.contains("--demo")
