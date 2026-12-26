@@ -1,0 +1,958 @@
+#if os(macOS)
+import Darwin
+import Foundation
+import IOKit
+import Metal
+
+/// Native zero-SSH monitoring session that collects real-time telemetry directly from the local Mac
+/// using Darwin/Mach/BSD/IOKit APIs (CPU per-core, Memory/Swap, Apple/Intel/AMD GPU via IOAccelerator,
+/// Network interfaces via getifaddrs, Disk mounts & IOBlockStorageDriver I/O, Processes, and optional Docker/Podman).
+public actor LocalMacMonitorSession: SSHMonitoringSession {
+    public let serverId: UUID
+    public nonisolated let events: AsyncStream<SSHSessionEvent>
+
+    private let continuation: AsyncStream<SSHSessionEvent>.Continuation
+    private let includeVirtualNetwork: @Sendable () -> Bool
+
+    private var interval: RefreshInterval
+    private var includeProcesses: Bool
+    private var isPaused: Bool = false
+    private var isStopped: Bool = false
+    private var loopTask: Task<Void, Never>?
+
+    // Delta state across samples
+    private var previousCoreTicks: [(user: UInt64, system: UInt64, nice: UInt64, idle: UInt64)] = []
+    private var previousNetCounters: [String: (rx: UInt64, tx: UInt64)] = [:]
+    private var sessionNetTotals: [String: (rx: UInt64, tx: UInt64)] = [:]
+    private var previousDiskBytes: (read: UInt64, write: UInt64)?
+    private var previousSampleDate: Date?
+
+    // Throttled local container state (only queried every 10s if docker/podman binary exists)
+    private var cachedContainers: ContainerSummary = .unavailable
+    private var lastContainerPoll: Date?
+    private var resolvedContainerBinary: (kind: ContainerRuntimeKind, path: String)?
+    private var hasProbedContainerBinary: Bool = false
+
+    public init(
+        serverId: UUID = ServerConfig.localHostID,
+        initialInterval: RefreshInterval = .twoSeconds,
+        includeProcesses: Bool = true,
+        includeVirtualNetwork: @escaping @Sendable () -> Bool = { false }
+    ) {
+        self.serverId = serverId
+        self.interval = initialInterval
+        self.includeProcesses = includeProcesses
+        self.includeVirtualNetwork = includeVirtualNetwork
+
+        var capturedContinuation: AsyncStream<SSHSessionEvent>.Continuation!
+        self.events = AsyncStream<SSHSessionEvent> { continuation in
+            capturedContinuation = continuation
+        }
+        self.continuation = capturedContinuation
+    }
+
+    public func start() async {
+        guard !isStopped else { return }
+        loopTask?.cancel()
+        isPaused = false
+        resetDeltaState()
+
+        continuation.yield(.stateChanged(.connected))
+        continuation.yield(.staticInfo(Self.collectStaticInfo()))
+
+        // Prime baseline counters so the first visible frame ~150ms later already has non-zero CPU/Net/Disk deltas.
+        _ = sampleOnce(emit: false)
+
+        loopTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            while !Task.isCancelled {
+                guard let self else { break }
+                if await self.shouldStop() { break }
+
+                if await self.isCurrentlyPaused() {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    continue
+                }
+
+                await self.emitSampleFrame()
+                let sleepSeconds = await self.currentIntervalSeconds()
+                try? await Task.sleep(for: .seconds(sleepSeconds))
+            }
+        }
+    }
+
+    public func stop() async {
+        isStopped = true
+        loopTask?.cancel()
+        loopTask = nil
+        continuation.yield(.stateChanged(.disconnected))
+        continuation.finish()
+    }
+
+    public nonisolated func terminateImmediately() {
+        continuation.finish()
+    }
+
+    public func updateInterval(_ interval: RefreshInterval) async {
+        self.interval = interval
+    }
+
+    public func setProcessCollectionEnabled(_ enabled: Bool) async {
+        self.includeProcesses = enabled
+    }
+
+    public func pause() async {
+        isPaused = true
+    }
+
+    public func resume() async {
+        guard !isStopped else { return }
+        let wasPaused = isPaused
+        isPaused = false
+        if wasPaused {
+            resetDeltaState()
+            _ = sampleOnce(emit: false)
+        }
+    }
+
+    private func shouldStop() -> Bool { isStopped }
+    private func isCurrentlyPaused() -> Bool { isPaused }
+    private func currentIntervalSeconds() -> Int { max(1, interval.rawValue) }
+
+    private func resetDeltaState() {
+        previousCoreTicks.removeAll(keepingCapacity: true)
+        previousNetCounters.removeAll(keepingCapacity: true)
+        previousDiskBytes = nil
+        previousSampleDate = nil
+    }
+
+    private func emitSampleFrame() {
+        guard !isStopped, !isPaused else { return }
+        if let frame = sampleOnce(emit: true) {
+            continuation.yield(.metricFrame(frame))
+        }
+    }
+
+    // MARK: - Static System Info
+
+    public static func collectStaticInfo() -> StaticSystemInfo {
+        let osVer = ProcessInfo.processInfo.operatingSystemVersion
+        let versionLabel: String = if osVer.patchVersion > 0 {
+            "\(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
+        } else {
+            "\(osVer.majorVersion).\(osVer.minorVersion)"
+        }
+        let kernelRelease = sysctlString("kern.osrelease") ?? ""
+        let kernel = kernelRelease.isEmpty ? "Darwin" : "Darwin \(kernelRelease)"
+        let arch = sysctlString("hw.machine") ?? "arm64"
+        let cpuModel = sysctlString("machdep.cpu.brand_string")
+            ?? sysctlString("hw.model")
+            ?? "Apple Silicon"
+        let physical = max(1, sysctlInt("hw.physicalcpu") ?? ProcessInfo.processInfo.processorCount)
+        let logical = max(physical, sysctlInt("hw.logicalcpu") ?? ProcessInfo.processInfo.processorCount)
+
+        let rawHost = ProcessInfo.processInfo.hostName
+        let cleanHost = rawHost.hasSuffix(".local") ? String(rawHost.dropLast(6)) : rawHost
+        let ips = collectInterfaceIPs()
+
+        return StaticSystemInfo(
+            hostname: cleanHost.isEmpty ? "localhost" : cleanHost,
+            osName: "macOS",
+            osVersion: versionLabel,
+            kernelVersion: kernel,
+            architecture: arch,
+            cpuModel: cpuModel,
+            physicalCores: physical,
+            logicalCores: logical,
+            sshTargetHost: "localhost",
+            interfaceIPs: ips,
+            hasVnstat: false
+        )
+    }
+
+    // MARK: - Periodic Telemetry Collection
+
+    private func sampleOnce(emit: Bool) -> ParsedMetricFrame? {
+        let now = Date()
+        let dt: Double = {
+            if let prev = previousSampleDate {
+                return max(0.05, now.timeIntervalSince(prev))
+            }
+            return 0
+        }()
+        previousSampleDate = now
+
+        let cpu = sampleCPU()
+        let memory = sampleMemory()
+        let network = sampleNetwork(dt: dt)
+        let diskIO = sampleDiskIO(dt: dt)
+        let mounts = Self.sampleDiskMounts()
+        let gpus = Self.sampleGPUs()
+        let uptime = Self.sampleUptime()
+
+        guard emit else { return nil }
+
+        let (procSummary, topProcesses) = includeProcesses
+            ? Self.sampleProcesses()
+            : (ProcessThreadSummary.empty, [])
+        let containers = sampleContainersIfAvailable(now: now)
+
+        let snapshot = MetricSnapshot(
+            timestamp: now,
+            uptimeSeconds: uptime,
+            latencyMs: nil,
+            cpu: cpu,
+            memory: memory,
+            network: network,
+            diskMounts: mounts,
+            diskIO: diskIO,
+            processSummary: procSummary,
+            topProcesses: topProcesses,
+            containers: containers,
+            gpus: gpus
+        )
+        let point = snapshot.toTimeSeriesPoint(includeVirtualNetwork: includeVirtualNetwork())
+        return ParsedMetricFrame(snapshot: snapshot, point: point)
+    }
+
+    // MARK: - CPU (Mach host_processor_info + getloadavg)
+
+    private func sampleCPU() -> CpuMetrics {
+        var numCPUs: natural_t = 0
+        var cpuInfoPtr: processor_info_array_t?
+        var numCPUInfo: mach_msg_type_number_t = 0
+
+        let kr = host_processor_info(
+            mach_host_self(),
+            PROCESSOR_CPU_LOAD_INFO,
+            &numCPUs,
+            &cpuInfoPtr,
+            &numCPUInfo
+        )
+
+        var currentTicks: [(user: UInt64, system: UInt64, nice: UInt64, idle: UInt64)] = []
+        if kr == KERN_SUCCESS, let info = cpuInfoPtr {
+            defer {
+                let byteSize = vm_size_t(numCPUInfo) * vm_size_t(MemoryLayout<integer_t>.stride)
+                vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), byteSize)
+            }
+            let count = Int(numCPUs)
+            currentTicks.reserveCapacity(count)
+            let stride = Int(CPU_STATE_MAX)
+            for core in 0..<count {
+                let base = core * stride
+                let user = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_USER)]))
+                let system = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]))
+                let idle = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]))
+                let nice = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)]))
+                currentTicks.append((user, system, nice, idle))
+            }
+        }
+
+        var perCore: [CoreUsage] = []
+        var aggUser: Double = 0
+        var aggSystem: Double = 0
+        var aggIdle: Double = 0
+        var aggTotal: Double = 0
+
+        if !currentTicks.isEmpty, previousCoreTicks.count == currentTicks.count {
+            perCore.reserveCapacity(currentTicks.count)
+            var sumUser: UInt64 = 0
+            var sumSys: UInt64 = 0
+            var sumIdle: UInt64 = 0
+            var sumTotal: UInt64 = 0
+
+            for idx in 0..<currentTicks.count {
+                let cur = currentTicks[idx]
+                let prev = previousCoreTicks[idx]
+                let dUser = (cur.user >= prev.user ? cur.user - prev.user : 0)
+                    &+ (cur.nice >= prev.nice ? cur.nice - prev.nice : 0)
+                let dSys = cur.system >= prev.system ? cur.system - prev.system : 0
+                let dIdle = cur.idle >= prev.idle ? cur.idle - prev.idle : 0
+                let dTot = dUser &+ dSys &+ dIdle
+
+                let corePct: Double = dTot > 0 ? min(100, max(0, (Double(dUser + dSys) / Double(dTot)) * 100.0)) : 0
+                perCore.append(CoreUsage(id: idx, usagePercent: corePct))
+
+                sumUser &+= dUser
+                sumSys &+= dSys
+                sumIdle &+= dIdle
+                sumTotal &+= dTot
+            }
+
+            if sumTotal > 0 {
+                let denom = Double(sumTotal)
+                aggUser = min(100, max(0, (Double(sumUser) / denom) * 100.0))
+                aggSystem = min(100, max(0, (Double(sumSys) / denom) * 100.0))
+                aggIdle = min(100, max(0, (Double(sumIdle) / denom) * 100.0))
+                aggTotal = min(100, max(0, aggUser + aggSystem))
+            } else {
+                aggIdle = 100
+            }
+        } else {
+            perCore = (0..<currentTicks.count).map { CoreUsage(id: $0, usagePercent: 0) }
+            aggIdle = 100
+        }
+
+        previousCoreTicks = currentTicks
+
+        var loads = [Double](repeating: 0, count: 3)
+        _ = getloadavg(&loads, 3)
+
+        return CpuMetrics(
+            totalPercent: aggTotal,
+            userPercent: aggUser,
+            systemPercent: aggSystem,
+            iowaitPercent: 0,
+            idlePercent: aggIdle,
+            load1: loads[0],
+            load5: loads[1],
+            load15: loads[2],
+            perCoreUsage: perCore
+        )
+    }
+
+    // MARK: - Memory & Swap (Mach host_statistics64 + vm.swapusage)
+
+    private func sampleMemory() -> MemoryMetrics {
+        let totalBytes = ProcessInfo.processInfo.physicalMemory
+        let pageSize = UInt64(max(4096, sysconf(_SC_PAGESIZE)))
+
+        var vmStat = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &vmStat) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+            }
+        }
+
+        var usedBytes: UInt64 = 0
+        var cachedBytes: UInt64 = 0
+        var compressedBytes: UInt64 = 0
+        var availableBytes: UInt64 = totalBytes
+
+        if kr == KERN_SUCCESS {
+            let internalPages = UInt64(vmStat.internal_page_count)
+            let purgeablePages = UInt64(vmStat.purgeable_count)
+            let appPages = internalPages > purgeablePages ? (internalPages - purgeablePages) : 0
+            let wiredPages = UInt64(vmStat.wire_count)
+            let compPages = UInt64(vmStat.compressor_page_count)
+            let externalPages = UInt64(vmStat.external_page_count)
+
+            let appBytes = appPages &* pageSize
+            let wiredBytes = wiredPages &* pageSize
+            compressedBytes = compPages &* pageSize
+            usedBytes = min(totalBytes, appBytes &+ wiredBytes &+ compressedBytes)
+            cachedBytes = min(totalBytes > usedBytes ? totalBytes - usedBytes : 0, (externalPages &+ purgeablePages) &* pageSize)
+            availableBytes = totalBytes > usedBytes ? (totalBytes - usedBytes) : 0
+        }
+
+        var swap = xsw_usage()
+        var swapSize = MemoryLayout<xsw_usage>.size
+        var swapTotal: UInt64 = 0
+        var swapUsed: UInt64 = 0
+        if sysctlbyname("vm.swapusage", &swap, &swapSize, nil, 0) == 0 {
+            swapTotal = swap.xsu_total
+            swapUsed = swap.xsu_used
+        }
+
+        return MemoryMetrics(
+            totalBytes: totalBytes,
+            usedBytes: usedBytes,
+            availableBytes: availableBytes,
+            cachedBytes: cachedBytes,
+            buffersBytes: 0,
+            swapTotalBytes: swapTotal,
+            swapUsedBytes: swapUsed
+        )
+    }
+
+    // MARK: - Network Interfaces (BSD getifaddrs AF_LINK)
+
+    private func sampleNetwork(dt: Double) -> NetworkMetrics {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else {
+            return .empty
+        }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var countersByName: [String: (rx: UInt64, tx: UInt64, isUp: Bool)] = [:]
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let ifa = current.pointee
+            if let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
+               let dataPtr = ifa.ifa_data {
+                let name = String(cString: ifa.ifa_name)
+                let ifData = dataPtr.assumingMemoryBound(to: if_data.self).pointee
+                let rx = UInt64(ifData.ifi_ibytes)
+                let tx = UInt64(ifData.ifi_obytes)
+                let isUp = (Int32(ifa.ifa_flags) & IFF_UP) != 0
+                if let existing = countersByName[name] {
+                    countersByName[name] = (existing.rx &+ rx, existing.tx &+ tx, existing.isUp || isUp)
+                } else {
+                    countersByName[name] = (rx, tx, isUp)
+                }
+            }
+            cursor = ifa.ifa_next
+        }
+
+        var seenNames: Set<String> = []
+        var interfaces: [NetworkInterfaceMetrics] = []
+        interfaces.reserveCapacity(countersByName.count)
+
+        for name in countersByName.keys.sorted() {
+            guard let item = countersByName[name] else { continue }
+            // Skip inactive zero-traffic interfaces to keep the NIC table clean
+            if !item.isUp && item.rx == 0 && item.tx == 0 { continue }
+            seenNames.insert(name)
+
+            let isVirtual = Self.isVirtualMacInterface(name)
+            var rxRate: Double = 0
+            var txRate: Double = 0
+
+            if let prev = previousNetCounters[name], dt > 0 {
+                // `if_data.ifi_ibytes` is UInt32 on macOS — handle 32-bit wrap cleanly.
+                let dRx = item.rx >= prev.rx
+                    ? (item.rx - prev.rx)
+                    : (UInt64(UInt32.max) &- prev.rx &+ item.rx &+ 1)
+                let dTx = item.tx >= prev.tx
+                    ? (item.tx - prev.tx)
+                    : (UInt64(UInt32.max) &- prev.tx &+ item.tx &+ 1)
+
+                // Guard against implausible counter reset spikes (> 50 GB/s)
+                if Double(dRx) / dt < 50_000_000_000 {
+                    rxRate = Double(dRx) / dt
+                    let prevSess = sessionNetTotals[name] ?? (0, 0)
+                    sessionNetTotals[name] = (prevSess.rx &+ dRx, prevSess.tx)
+                }
+                if Double(dTx) / dt < 50_000_000_000 {
+                    txRate = Double(dTx) / dt
+                    let prevSess = sessionNetTotals[name] ?? (0, 0)
+                    sessionNetTotals[name] = (prevSess.rx, prevSess.tx &+ dTx)
+                }
+            }
+
+            previousNetCounters[name] = (item.rx, item.tx)
+            let sess = sessionNetTotals[name] ?? (0, 0)
+
+            interfaces.append(NetworkInterfaceMetrics(
+                name: name,
+                isVirtual: isVirtual,
+                rxBytesPerSec: rxRate,
+                txBytesPerSec: txRate,
+                bootRxBytes: item.rx,
+                bootTxBytes: item.tx,
+                sessionRxBytes: sess.rx,
+                sessionTxBytes: sess.tx
+            ))
+        }
+
+        // Prune vanished transient interfaces
+        if previousNetCounters.count > seenNames.count {
+            previousNetCounters = previousNetCounters.filter { seenNames.contains($0.key) }
+            sessionNetTotals = sessionNetTotals.filter { seenNames.contains($0.key) }
+        }
+
+        // Sort active physical interfaces first (en0, en1...)
+        interfaces.sort { lhs, rhs in
+            if lhs.isVirtual != rhs.isVirtual { return !lhs.isVirtual }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+
+        return NetworkMetrics(interfaces: interfaces, vnstat: nil)
+    }
+
+    public static func isVirtualMacInterface(_ name: String) -> Bool {
+        let prefixes = ["lo", "utun", "awdl", "llw", "anpi", "ap", "bridge", "gif", "stf", "XHC", "ipsec", "feth", "vmenet"]
+        return prefixes.contains(where: { name.hasPrefix($0) })
+    }
+
+    private static func collectInterfaceIPs() -> [String] {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var seen: Set<String> = []
+        var ipv4s: [String] = []
+        var ipv6s: [String] = []
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let ifa = current.pointee
+            if let addr = ifa.ifa_addr {
+                let family = Int32(addr.pointee.sa_family)
+                let name = String(cString: ifa.ifa_name)
+                if (family == AF_INET || family == AF_INET6), !isVirtualMacInterface(name) {
+                    var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    let len = socklen_t(addr.pointee.sa_len)
+                    if getnameinfo(addr, len, &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        var ip = String(cString: hostBuf)
+                        if let pct = ip.firstIndex(of: "%") {
+                            ip = String(ip[..<pct])
+                        }
+                        let lower = ip.lowercased()
+                        if !ip.isEmpty,
+                           !lower.hasPrefix("127."),
+                           !lower.hasPrefix("169.254."),
+                           !lower.hasPrefix("fe80:"),
+                           lower != "::1",
+                           seen.insert(ip).inserted {
+                            if family == AF_INET {
+                                ipv4s.append(ip)
+                            } else {
+                                ipv6s.append(ip)
+                            }
+                        }
+                    }
+                }
+            }
+            cursor = ifa.ifa_next
+        }
+        return ipv4s + ipv6s
+    }
+
+    // MARK: - Disk I/O (IOKit IOBlockStorageDriver) & Mounts (getmntinfo)
+
+    private func sampleDiskIO(dt: Double) -> DiskIOMetrics {
+        var readTotal: UInt64 = 0
+        var writeTotal: UInt64 = 0
+
+        if let matching = IOServiceMatching("IOBlockStorageDriver") {
+            var iterator: io_iterator_t = 0
+            if IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS {
+                defer { IOObjectRelease(iterator) }
+                var service = IOIteratorNext(iterator)
+                while service != 0 {
+                    defer {
+                        IOObjectRelease(service)
+                        service = IOIteratorNext(iterator)
+                    }
+                    var propsRef: Unmanaged<CFMutableDictionary>?
+                    if IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                       let props = propsRef?.takeRetainedValue() as? [String: Any],
+                       let stats = props["Statistics"] as? [String: Any] {
+                        if let r = stats["Bytes (Read)"] as? NSNumber {
+                            readTotal &+= r.uint64Value
+                        }
+                        if let w = stats["Bytes (Write)"] as? NSNumber {
+                            writeTotal &+= w.uint64Value
+                        }
+                    }
+                }
+            }
+        }
+
+        var readRate: Double = 0
+        var writeRate: Double = 0
+        if let prev = previousDiskBytes, dt > 0 {
+            if readTotal >= prev.read {
+                readRate = Double(readTotal - prev.read) / dt
+            }
+            if writeTotal >= prev.write {
+                writeRate = Double(writeTotal - prev.write) / dt
+            }
+        }
+        previousDiskBytes = (readTotal, writeTotal)
+
+        return DiskIOMetrics(readBytesPerSec: readRate, writeBytesPerSec: writeRate)
+    }
+
+    private static func sampleDiskMounts() -> [DiskMountMetrics] {
+        var mountsPtr: UnsafeMutablePointer<statfs>?
+        let count = Int(getmntinfo(&mountsPtr, MNT_NOWAIT))
+        guard count > 0, let base = mountsPtr else { return [] }
+
+        var mounts: [DiskMountMetrics] = []
+        var seenMountPoints: Set<String> = []
+
+        for i in 0..<count {
+            var entry = base[i]
+            let mountPoint = withUnsafePointer(to: &entry.f_mntonname) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            let device = withUnsafePointer(to: &entry.f_mntfromname) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            let fsType = withUnsafePointer(to: &entry.f_fstypename) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) { String(cString: $0) }
+            }
+
+            // Skip duplicate APFS Data volume (its capacity is already represented accurately on `/`)
+            if mountPoint == "/System/Volumes/Data" { continue }
+            guard seenMountPoints.insert(mountPoint).inserted else { continue }
+
+            let blockSize = UInt64(entry.f_bsize)
+            var totalBytes = UInt64(entry.f_blocks) &* blockSize
+            var availBytes = UInt64(entry.f_bavail) &* blockSize
+
+            // Use APFS-aware resourceValues for `/` and `/Volumes/*` so purgeable space matches macOS Finder
+            if mountPoint == "/" || mountPoint.hasPrefix("/Volumes/") {
+                let url = URL(fileURLWithPath: mountPoint)
+                if let vals = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]) {
+                    if let t = vals.volumeTotalCapacity, t > 0 {
+                        totalBytes = UInt64(t)
+                    }
+                    if let a = vals.volumeAvailableCapacityForImportantUsage, a >= 0 {
+                        availBytes = min(totalBytes, UInt64(a))
+                    }
+                }
+            }
+            guard totalBytes > 0 else { continue }
+            let usedBytes = totalBytes > availBytes ? (totalBytes - availBytes) : 0
+
+            let isPseudo = fsType == "devfs"
+                || fsType == "autofs"
+                || fsType == "volfs"
+                || mountPoint.hasPrefix("/System/Volumes/")
+                || mountPoint.hasPrefix("/private/var/vm")
+                || mountPoint.hasPrefix("/dev")
+
+            mounts.append(DiskMountMetrics(
+                device: device,
+                mountPoint: mountPoint,
+                filesystem: fsType,
+                totalBytes: totalBytes,
+                usedBytes: usedBytes,
+                availableBytes: availBytes,
+                isSystemPseudo: isPseudo
+            ))
+        }
+
+        mounts.sort { lhs, rhs in
+            if lhs.mountPoint == "/" { return true }
+            if rhs.mountPoint == "/" { return false }
+            if lhs.isSystemPseudo != rhs.isSystemPseudo { return !lhs.isSystemPseudo }
+            return lhs.mountPoint < rhs.mountPoint
+        }
+        return mounts
+    }
+
+    // MARK: - GPU (IOKit IOAccelerator + Metal Fallback)
+
+    private static func sampleGPUs() -> GPUSummary {
+        guard let matching = IOServiceMatching("IOAccelerator") else {
+            return .empty
+        }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
+            return .empty
+        }
+        defer { IOObjectRelease(iterator) }
+
+        let fallbackMetalName = MTLCreateSystemDefaultDevice()?.name
+        var devices: [GPUDeviceMetrics] = []
+        var index = 0
+
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            defer {
+                IOObjectRelease(service)
+                service = IOIteratorNext(iterator)
+                index += 1
+            }
+
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            guard IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                  let props = propsRef?.takeRetainedValue() as? [String: Any] else {
+                continue
+            }
+
+            let perf = props["PerformanceStatistics"] as? [String: Any] ?? [:]
+            let rawModel = (props["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawModel?.isEmpty == false ? rawModel! : nil)
+                ?? fallbackMetalName
+                ?? "macOS GPU"
+
+            let lowerName = name.lowercased()
+            let vendor: GPUVendor = if lowerName.contains("apple") {
+                .apple
+            } else if lowerName.contains("intel") {
+                .intel
+            } else if lowerName.contains("amd") || lowerName.contains("radeon") {
+                .amd
+            } else if lowerName.contains("nvidia") {
+                .nvidia
+            } else {
+                .other
+            }
+
+            let kind: GPUKind = (vendor == .apple || vendor == .intel) ? .integrated : .discrete
+            let deviceUtil = numberDouble(perf["Device Utilization %"])
+                ?? numberDouble(perf["GPU Activity(%)"])
+            let rendererUtil = numberDouble(perf["Renderer Utilization %"])
+            let tilerUtil = numberDouble(perf["Tiler Utilization %"])
+
+            var engines: [GPUEngineMetric] = []
+            if let r = rendererUtil {
+                engines.append(GPUEngineMetric(id: "rcs", name: "3D / 渲染", utilizationPercent: min(100, max(0, r))))
+            }
+            if let t = tilerUtil {
+                engines.append(GPUEngineMetric(id: "ccs", name: "Tiler / 几何", utilizationPercent: min(100, max(0, t))))
+            }
+
+            let inUseMem = numberUInt64(perf["In use system memory"]) ?? numberUInt64(perf["vramUsedBytes"])
+            let allocMem = numberUInt64(perf["Alloc system memory"])
+            let clockMHz = numberDouble(perf["Core Clock(MHz)"])
+            let effectiveUtil = deviceUtil ?? engines.map(\.utilizationPercent).max()
+
+            let isUnified = (vendor == .apple || vendor == .intel)
+            let totalMemBytes: UInt64? = isUnified
+                ? (allocMem.map { max($0, inUseMem ?? 0) })
+                : numberUInt64(perf["vramFreeBytes"]).flatMap { free in inUseMem.map { $0 &+ free } }
+
+            devices.append(GPUDeviceMetrics(
+                id: "iokit-gpu-\(index)",
+                cardName: "gpu\(index)",
+                name: name,
+                vendor: vendor,
+                kind: kind,
+                driver: vendor == .apple ? "AGXMetal" : "IOAccelerator",
+                sriovVFCount: nil,
+                utilizationPercent: effectiveUtil.map { min(100, max(0, $0)) },
+                engines: engines,
+                memoryUsedBytes: inUseMem,
+                memoryTotalBytes: isUnified ? nil : totalMemBytes,
+                memoryIsShared: isUnified,
+                temperatureCelsius: nil,
+                powerWatts: nil,
+                clockMHz: clockMHz,
+                maxClockMHz: nil,
+                telemetrySource: .iokit,
+                telemetryNote: vendor == .apple ? "Apple 统一内存架构" : nil
+            ))
+        }
+
+        return GPUSummary(devices: devices)
+    }
+
+    // MARK: - Processes & Threads
+
+    private static func sampleProcesses() -> (ProcessThreadSummary, [ProcessEntry]) {
+        // Fast native total process count via proc_listallpids
+        let pidBufferCount = Int(proc_listallpids(nil, 0))
+        let totalProcsHint = max(0, pidBufferCount)
+
+        // Single lightweight `/bin/ps` sorted by CPU descending (top 20 + total count)
+        let output = runQuickCommand("/bin/ps", arguments: ["-Arco", "pid=,user=,%cpu=,%mem=,comm="], timeoutSeconds: 1.5)
+        guard let output, !output.isEmpty else {
+            return (
+                ProcessThreadSummary(totalProcesses: totalProcsHint, totalThreads: totalProcsHint, runningThreads: 0, blockedThreads: 0),
+                []
+            )
+        }
+
+        var top: [ProcessEntry] = []
+        top.reserveCapacity(20)
+        var totalListed = 0
+        var activeCount = 0
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            totalListed += 1
+
+            // Split first 4 whitespace-delimited columns, keep remainder as command name (preserves spaces)
+            let parts = splitLeadingFields(line, count: 4)
+            guard parts.count == 5,
+                  let pid = Int(parts[0]),
+                  let cpuPct = Double(parts[2]),
+                  let memPct = Double(parts[3]) else {
+                continue
+            }
+            if cpuPct >= 1.0 {
+                activeCount += 1
+            }
+
+            if top.count < 20 {
+                let user = parts[1]
+                let cmdRaw = parts[4]
+                let cmdName = (cmdRaw as NSString).lastPathComponent
+                // Query thread count for Top 20 processes (best-effort via proc_pidinfo; 0/1 fallback if restricted)
+                var taskInfo = proc_taskinfo()
+                let infoSize = Int32(MemoryLayout<proc_taskinfo>.size)
+                let got = proc_pidinfo(Int32(pid), PROC_PIDTASKINFO, 0, &taskInfo, infoSize)
+                let threads = got == infoSize ? max(1, Int(taskInfo.pti_threadnum)) : 1
+
+                top.append(ProcessEntry(
+                    pid: pid,
+                    command: cmdName.isEmpty ? cmdRaw : cmdName,
+                    user: user,
+                    threadCount: threads,
+                    cpuPercent: max(0, cpuPct),
+                    memoryPercent: max(0, memPct)
+                ))
+            }
+        }
+
+        let totalProcesses = max(totalListed, totalProcsHint)
+        // Best-effort total thread estimate across own/visible PIDs + top thread sum
+        let sumTopThreads = top.reduce(0) { $0 + $1.threadCount }
+        let totalThreads = max(totalProcesses, sumTopThreads + max(0, totalProcesses - top.count))
+
+        return (
+            ProcessThreadSummary(
+                totalProcesses: totalProcesses,
+                totalThreads: totalThreads,
+                runningThreads: activeCount,
+                blockedThreads: 0
+            ),
+            top
+        )
+    }
+
+    // MARK: - Optional Local Containers (Docker / OrbStack / Podman, throttled every 10s)
+
+    private func sampleContainersIfAvailable(now: Date) -> ContainerSummary {
+        if !hasProbedContainerBinary {
+            hasProbedContainerBinary = true
+            let candidates: [(ContainerRuntimeKind, String)] = [
+                (.docker, "/opt/homebrew/bin/docker"),
+                (.docker, "/usr/local/bin/docker"),
+                (.docker, "/Applications/OrbStack.app/Contents/MacOS/xbin/docker"),
+                (.podman, "/opt/homebrew/bin/podman"),
+                (.podman, "/usr/local/bin/podman")
+            ]
+            for (kind, path) in candidates where FileManager.default.isExecutableFile(atPath: path) {
+                resolvedContainerBinary = (kind, path)
+                break
+            }
+        }
+
+        guard let binary = resolvedContainerBinary else {
+            return .unavailable
+        }
+
+        if let last = lastContainerPoll, now.timeIntervalSince(last) < 10.0 {
+            return cachedContainers
+        }
+        lastContainerPoll = now
+
+        let psOut = Self.runQuickCommand(
+            binary.path,
+            arguments: ["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}"],
+            timeoutSeconds: 1.5
+        )
+        guard let psOut else {
+            // Daemon not running -> quietly keep unavailable so local Mac view stays uncluttered unless running
+            cachedContainers = .unavailable
+            return cachedContainers
+        }
+
+        var entries: [ContainerEntry] = []
+        for rawLine in psOut.split(whereSeparator: \.isNewline) {
+            let cols = rawLine.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard cols.count >= 5 else { continue }
+            let id = String(cols[0].prefix(12))
+            let name = cols[1].trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            let image = cols[2]
+            let state = ContainerState(rawState: cols[3])
+            let statusText = cols[4]
+            let ports = cols.count > 5 ? cols[5] : ""
+            entries.append(ContainerEntry(
+                id: id,
+                name: name.isEmpty ? id : name,
+                image: image,
+                state: state,
+                statusText: statusText,
+                ports: ports
+            ))
+        }
+
+        if entries.isEmpty {
+            cachedContainers = ContainerSummary(runtime: binary.kind, availability: .ok, containers: [])
+        } else {
+            cachedContainers = ContainerSummary(runtime: binary.kind, availability: .ok, containers: entries)
+        }
+        return cachedContainers
+    }
+
+    // MARK: - Uptime & Low-Level Helpers
+
+    private static func sampleUptime() -> Double {
+        var bootTime = timeval()
+        var size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &bootTime, &size, nil, 0) == 0 else {
+            return ProcessInfo.processInfo.systemUptime
+        }
+        let bootEpoch = Double(bootTime.tv_sec) + Double(bootTime.tv_usec) / 1_000_000.0
+        return max(0, Date().timeIntervalSince1970 - bootEpoch)
+    }
+
+    private static func sysctlString(_ name: String) -> String? {
+        var size: Int = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+        return String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func sysctlInt(_ name: String) -> Int? {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+        return Int(value)
+    }
+
+    private static func numberDouble(_ value: Any?) -> Double? {
+        (value as? NSNumber)?.doubleValue
+    }
+
+    private static func numberUInt64(_ value: Any?) -> UInt64? {
+        (value as? NSNumber)?.uint64Value
+    }
+
+    private static func splitLeadingFields(_ line: String, count: Int) -> [String] {
+        var fields: [String] = []
+        fields.reserveCapacity(count + 1)
+        var idx = line.startIndex
+        let end = line.endIndex
+
+        for _ in 0..<count {
+            while idx < end && line[idx].isWhitespace {
+                idx = line.index(after: idx)
+            }
+            guard idx < end else { break }
+            let start = idx
+            while idx < end && !line[idx].isWhitespace {
+                idx = line.index(after: idx)
+            }
+            fields.append(String(line[start..<idx]))
+        }
+
+        while idx < end && line[idx].isWhitespace {
+            idx = line.index(after: idx)
+        }
+        if idx < end {
+            fields.append(String(line[idx..<end]))
+        }
+        return fields
+    }
+
+    private static func runQuickCommand(_ path: String, arguments: [String], timeoutSeconds: TimeInterval) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = arguments
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while proc.isRunning && Date() < deadline {
+            usleep(10_000)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            return nil
+        }
+        guard proc.terminationStatus == 0 else { return nil }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8)
+    }
+}
+#endif

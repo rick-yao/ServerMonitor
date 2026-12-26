@@ -23,8 +23,7 @@ settings:
 
 packages:
   ServerMonitorCore:
-    url: https://github.com/rick-yao/ServerMonitorCore.git
-    from: 1.1.1
+    path: ../Packages/ServerMonitorCore
   swift-nio-ssh:
     url: https://github.com/apple/swift-nio-ssh.git
     from: 0.9.0
