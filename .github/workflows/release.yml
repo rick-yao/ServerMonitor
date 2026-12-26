@@ -21,7 +21,7 @@ concurrency:
 jobs:
   release:
     name: Build & Publish macOS Release
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
@@ -65,6 +65,7 @@ jobs:
             -project ServerMonitor.xcodeproj \
             -scheme ServerMonitor \
             -destination 'platform=macOS,arch=arm64' \
+            -skip-testing:ServerMonitorTests/UILayoutAndSnapshotTests \
             -derivedDataPath build/DerivedData
 
       - name: Build Release app

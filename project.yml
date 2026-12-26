@@ -18,7 +18,8 @@ settings:
 
 packages:
   ServerMonitorCore:
-    path: ../ServerMonitorCore
+    url: https://github.com/rick-yao/ServerMonitorCore.git
+    from: 1.1.1
 
 targets:
   ServerMonitor:
