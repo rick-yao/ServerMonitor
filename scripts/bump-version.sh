@@ -10,6 +10,7 @@ fi
 NEW_VERSION="${1#v}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT_YML="$ROOT_DIR/project.yml"
+IOS_PROJECT_YML="$ROOT_DIR/iOS/project.yml"
 VERSION_FILE="$ROOT_DIR/VERSION"
 
 if ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
@@ -24,11 +25,19 @@ printf '%s\n' "$NEW_VERSION" > "$VERSION_FILE"
 sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"${NEW_VERSION}\"/" "$PROJECT_YML"
 sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"${NEW_BUILD}\"/" "$PROJECT_YML"
 
-if command -v xcodegen >/dev/null 2>&1; then
-  (cd "$ROOT_DIR" && xcodegen generate)
+if [ -f "$IOS_PROJECT_YML" ]; then
+  sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"${NEW_VERSION}\"/" "$IOS_PROJECT_YML"
+  sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"${NEW_BUILD}\"/" "$IOS_PROJECT_YML"
 fi
 
-echo "Updated version to ${NEW_VERSION} (Build ${NEW_BUILD})"
+if command -v xcodegen >/dev/null 2>&1; then
+  (cd "$ROOT_DIR" && xcodegen generate)
+  if [ -f "$IOS_PROJECT_YML" ]; then
+    (cd "$ROOT_DIR/iOS" && xcodegen generate)
+  fi
+fi
+
+echo "Updated macOS & iOS version to ${NEW_VERSION} (Build ${NEW_BUILD})"
 echo "Next steps:"
-echo "  git add VERSION project.yml && git commit -m \"chore(release): bump version to v${NEW_VERSION}\""
+echo "  git add VERSION project.yml iOS/project.yml && git commit -m \"chore(release): bump version to v${NEW_VERSION}\""
 echo "  git tag v${NEW_VERSION} && git push origin main --tags"

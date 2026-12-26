@@ -27,14 +27,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify VERSION matches project.yml
+      - name: Verify VERSION matches project.yml & iOS/project.yml
         run: |
           FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
           YML_VERSION="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' project.yml | head -n 1)"
+          IOS_YML_VERSION="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' iOS/project.yml | head -n 1)"
           echo "VERSION file: $FILE_VERSION"
           echo "project.yml MARKETING_VERSION: $YML_VERSION"
-          if [ -z "$FILE_VERSION" ] || [ "$FILE_VERSION" != "$YML_VERSION" ]; then
-            echo "::error::VERSION ($FILE_VERSION) does not match project.yml MARKETING_VERSION ($YML_VERSION)"
+          echo "iOS/project.yml MARKETING_VERSION: $IOS_YML_VERSION"
+          if [ -z "$FILE_VERSION" ] || [ "$FILE_VERSION" != "$YML_VERSION" ] || [ "$FILE_VERSION" != "$IOS_YML_VERSION" ]; then
+            echo "::error::VERSION ($FILE_VERSION) does not match project.yml ($YML_VERSION) and iOS/project.yml ($IOS_YML_VERSION)"
             exit 1
           fi
 
