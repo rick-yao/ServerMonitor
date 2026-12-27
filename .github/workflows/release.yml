@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build & publish (e.g. v1.0). Leave empty to use v<VERSION>."
+        description: "Release tag to build & publish (e.g. v1.5.1). Leave empty to use v<VERSION>."
         required: false
         default: ""
 
@@ -24,7 +24,7 @@ env:
 
 jobs:
   release:
-    name: Build & Publish macOS Release
+    name: Full Verification & Publish Release
     runs-on: macos-26
 
     steps:
@@ -33,10 +33,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release version
+      - name: Resolve & verify release version
         id: meta
         run: |
           FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
+          YML_VERSION="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' project.yml | head -n 1)"
+          IOS_YML_VERSION="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' iOS/project.yml | head -n 1)"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -48,9 +50,9 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "Release tag: ${TAG} (version=${VERSION}, build=${GITHUB_RUN_NUMBER}, VERSION file=${FILE_VERSION})"
-          if [ "$VERSION" != "$FILE_VERSION" ]; then
-            echo "::error::Tag version (${VERSION}) does not match VERSION file (${FILE_VERSION})"
+          echo "Release tag: ${TAG} (VERSION=${FILE_VERSION}, macOS=${YML_VERSION}, iOS=${IOS_YML_VERSION})"
+          if [ "$VERSION" != "$FILE_VERSION" ] || [ "$VERSION" != "$YML_VERSION" ] || [ "$VERSION" != "$IOS_YML_VERSION" ]; then
+            echo "::error::Tag (${VERSION}), VERSION (${FILE_VERSION}), project.yml (${YML_VERSION}), and iOS/project.yml (${IOS_YML_VERSION}) must match"
             exit 1
           fi
 
@@ -60,21 +62,39 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Cache SwiftPM & DerivedData
+      - name: Cache SwiftPM checkouts & Core .build
         uses: actions/cache@v4
         with:
           path: |
             build/SourcePackages
-            build/DerivedData/Build
-          key: ${{ runner.os }}-release-xcode26-${{ hashFiles('project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-${{ github.sha }}
+            Packages/ServerMonitorCore/.build
+          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}
           restore-keys: |
-            ${{ runner.os }}-release-xcode26-${{ hashFiles('project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-
+            ${{ runner.os }}-spm-
+
+      - name: Cache Xcode DerivedData (macOS + iOS)
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/DerivedData-macOS/Build
+            build/DerivedData-iOS-device/Build
+            build/DerivedData-iOS-sim/Build
+          key: ${{ runner.os }}-release-xcode26-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-release-xcode26-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-
             ${{ runner.os }}-release-xcode26-
 
-      - name: Generate Xcode project
-        run: xcodegen generate
+      - name: Run ServerMonitorCore unit tests
+        run: |
+          cd Packages/ServerMonitorCore
+          swift test
 
-      - name: Run unit tests (release gate)
+      - name: Generate macOS & iOS Xcode projects
+        run: |
+          xcodegen generate
+          (cd iOS && xcodegen generate)
+
+      - name: Run macOS unit tests (release gate)
         run: |
           xcodebuild test \
             -project ServerMonitor.xcodeproj \
@@ -82,9 +102,9 @@ jobs:
             -destination 'platform=macOS,arch=arm64' \
             -skip-testing:ServerMonitorTests/UILayoutAndSnapshotTests \
             -clonedSourcePackagesDirPath build/SourcePackages \
-            -derivedDataPath build/DerivedData
+            -derivedDataPath build/DerivedData-macOS
 
-      - name: Build Release app
+      - name: Build macOS Release app
         run: |
           xcodebuild build \
             -project ServerMonitor.xcodeproj \
@@ -92,13 +112,65 @@ jobs:
             -configuration Release \
             -destination 'platform=macOS,arch=arm64' \
             -clonedSourcePackagesDirPath build/SourcePackages \
-            -derivedDataPath build/DerivedData \
+            -derivedDataPath build/DerivedData-macOS \
             MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_number }}"
 
-      - name: Package .zip, .dmg, and SHA256SUMS
+      - name: Verify macOS Release bundle
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Release/ServerMonitor.app"
+          APP_PATH="build/DerivedData-macOS/Build/Products/Release/ServerMonitor.app"
+          test -x "$APP_PATH/Contents/MacOS/ServerMonitor"
+          test -f "$APP_PATH/Contents/Resources/AppIcon.icns"
+          if otool -L "$APP_PATH/Contents/MacOS/ServerMonitor" | grep -qi Charts; then
+            echo "::error::Unexpected linkage to Charts.framework"
+            exit 1
+          fi
+
+      - name: Build iOS Release app (generic device, unsigned)
+        run: |
+          xcodebuild build \
+            -project iOS/ServerMonitoriOS.xcodeproj \
+            -scheme ServerMonitor \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -derivedDataPath build/DerivedData-iOS-device
+
+      - name: Select available iOS Simulator
+        id: sim
+        run: |
+          SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit(1)
+          print(candidates[0][2])
+          ')"
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Run iOS unit tests on Simulator (release gate)
+        run: |
+          xcodebuild test \
+            -project iOS/ServerMonitoriOS.xcodeproj \
+            -scheme ServerMonitor \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -only-testing:ServerMonitorTests \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -derivedDataPath build/DerivedData-iOS-sim
+
+      - name: Package macOS .zip, .dmg, and SHA256SUMS
+        run: |
+          APP_PATH="build/DerivedData-macOS/Build/Products/Release/ServerMonitor.app"
           TAG="${{ steps.meta.outputs.tag }}"
           DIST_DIR="dist"
           STAGE_DIR="build/dmg-stage"

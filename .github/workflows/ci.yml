@@ -19,8 +19,10 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
 jobs:
-  build-and-test:
-    name: Build & Test (macOS + iOS)
+  quick-verify:
+    name: Quick Verify (Core + macOS + iOS Build)
+    # Skip redundant CI run on release bump commits because Release workflow runs the full suite.
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release):')
     runs-on: macos-26
 
     steps:
@@ -46,11 +48,6 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Show toolchain info
-        run: |
-          sw_vers
-          xcodebuild -version
-
       - name: Cache SwiftPM checkouts & Core .build
         uses: actions/cache@v4
         with:
@@ -61,17 +58,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-
 
-      - name: Cache Xcode DerivedData (BoringSSL / SwiftNIO / incremental builds)
+      - name: Cache Xcode DerivedData (Core / macOS / iOS)
         uses: actions/cache@v4
         with:
           path: |
             build/DerivedData-macOS/Build
             build/DerivedData-iOS-device/Build
-            build/DerivedData-iOS-sim/Build
-          key: ${{ runner.os }}-xcode26-dd-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-${{ github.sha }}
+          key: ${{ runner.os }}-ci-xcode26-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-xcode26-dd-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-
-            ${{ runner.os }}-xcode26-dd-
+            ${{ runner.os }}-ci-xcode26-${{ hashFiles('project.yml', 'iOS/project.yml', 'Packages/ServerMonitorCore/Package.swift') }}-
+            ${{ runner.os }}-ci-xcode26-
 
       - name: Run ServerMonitorCore unit tests
         run: |
@@ -93,29 +89,7 @@ jobs:
             -clonedSourcePackagesDirPath build/SourcePackages \
             -derivedDataPath build/DerivedData-macOS
 
-      - name: Build macOS Release app
-        run: |
-          xcodebuild build \
-            -project ServerMonitor.xcodeproj \
-            -scheme ServerMonitor \
-            -configuration Release \
-            -destination 'platform=macOS,arch=arm64' \
-            -clonedSourcePackagesDirPath build/SourcePackages \
-            -derivedDataPath build/DerivedData-macOS
-
-      - name: Verify macOS Release bundle
-        run: |
-          APP_PATH="build/DerivedData-macOS/Build/Products/Release/ServerMonitor.app"
-          test -x "$APP_PATH/Contents/MacOS/ServerMonitor"
-          test -f "$APP_PATH/Contents/Resources/AppIcon.icns"
-          APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
-          echo "Built ServerMonitor.app version: $APP_VER"
-          if otool -L "$APP_PATH/Contents/MacOS/ServerMonitor" | grep -qi Charts; then
-            echo "::error::Unexpected linkage to Charts.framework"
-            exit 1
-          fi
-
-      - name: Build iOS app (generic device, unsigned)
+      - name: Build iOS app (compile check, unsigned)
         run: |
           xcodebuild build \
             -project iOS/ServerMonitoriOS.xcodeproj \
@@ -125,34 +99,3 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             -clonedSourcePackagesDirPath build/SourcePackages \
             -derivedDataPath build/DerivedData-iOS-device
-
-      - name: Select available iOS Simulator
-        id: sim
-        run: |
-          SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          candidates = []
-          for runtime, devs in data.get("devices", {}).items():
-              if "iOS" not in runtime:
-                  continue
-              for d in devs:
-                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      candidates.append((runtime, d["name"], d["udid"]))
-          candidates.sort(reverse=True)
-          if not candidates:
-              sys.exit(1)
-          print(candidates[0][2])
-          ')"
-          echo "Selected iOS Simulator UDID: $SIM_UDID"
-          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
-
-      - name: Run iOS unit tests on Simulator
-        run: |
-          xcodebuild test \
-            -project iOS/ServerMonitoriOS.xcodeproj \
-            -scheme ServerMonitor \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -only-testing:ServerMonitorTests \
-            -clonedSourcePackagesDirPath build/SourcePackages \
-            -derivedDataPath build/DerivedData-iOS-sim
