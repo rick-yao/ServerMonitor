@@ -131,10 +131,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
+          NOTES_FILE="build/release-notes.md"
+          rm -f "$NOTES_FILE"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="$TAG" '
+              $0 ~ "^##[[:space:]]+" tag "([[:space:]]|\\(|$)" { capture=1; next }
+              capture && /^##[[:space:]]+/ { exit }
+              capture { print }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --notes-file "$NOTES_FILE"
+            fi
           else
-            gh release create "$TAG" dist/* \
-              --title "ServerMonitor ${TAG}" \
-              --generate-notes
+            if [ -s "$NOTES_FILE" ]; then
+              gh release create "$TAG" dist/* \
+                --title "ServerMonitor ${TAG}" \
+                --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" dist/* \
+                --title "ServerMonitor ${TAG}" \
+                --generate-notes
+            fi
           fi

@@ -87,4 +87,29 @@ final class IOSHostKeyVerifierTests: XCTestCase {
             return XCTFail("Expected .untrusted after revoke")
         }
     }
+
+    func testAutoTrustOnFirstUsePersistsAndTrustsImmediately() throws {
+        let storageURL = tempDir.appendingPathComponent("known_hosts_auto.json")
+        let verifier = IOSHostKeyVerifier(storageURL: storageURL)
+        let serverID = UUID()
+
+        let pubBlob = Data("fake-ed25519-auto-trust-v1".utf8)
+        let line1 = "ssh-ed25519 \(pubBlob.base64EncodedString())"
+        let parsed1 = IOSHostKeyVerifier.parseOpenSSHPublicKeyString(line1)
+
+        // Unknown host should be trusted immediately and persisted to known_hosts.json
+        let first = verifier.evaluateOrAutoTrustPresentedKey(
+            host: "10.0.0.99",
+            port: 22,
+            serverId: serverID,
+            keyType: parsed1.keyType,
+            publicKeyLine: line1,
+            fingerprintSHA256: parsed1.fingerprint
+        )
+        XCTAssertEqual(first, .trusted)
+
+        let reloaded = IOSHostKeyVerifier(storageURL: storageURL)
+        XCTAssertEqual(reloaded.listTrustedHosts().count, 1)
+        XCTAssertEqual(reloaded.listTrustedHosts().first?.host, "10.0.0.99")
+    }
 }

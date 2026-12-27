@@ -930,6 +930,26 @@ final class AppKitMenuBarPopoverController: NSViewController {
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        var rowViews: [NSView] = [dot, name]
+        if let health = container.healthBadge {
+            let (badgeText, badgeColor): (String, NSColor) = switch health {
+            case "healthy":
+                ("健康", .systemGreen)
+            case "unhealthy":
+                ("异常", .systemRed)
+            default:
+                ("启动中", .systemOrange)
+            }
+            let badge = AppKitPillLabel(
+                text: badgeText,
+                textColor: badgeColor,
+                fillColor: badgeColor.withAlphaComponent(0.13)
+            )
+            badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            badge.setContentHuggingPriority(.required, for: .horizontal)
+            rowViews.append(badge)
+        }
+
         // Fixed-width right-aligned trailing columns so numbers never shift horizontally!
         let cpuLabel = NSTextField(labelWithString: "")
         cpuLabel.font = AppKitTypography.popoverRowMetric
@@ -964,7 +984,8 @@ final class AppKitMenuBarPopoverController: NSViewController {
             memLabel.textColor = container.state.isAbnormal ? .systemOrange : .secondaryLabelColor
         }
 
-        let row = NSStackView(views: [dot, name, NSView(), cpuLabel, memLabel])
+        rowViews.append(contentsOf: [NSView(), cpuLabel, memLabel])
+        let row = NSStackView(views: rowViews)
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 6

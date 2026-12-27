@@ -156,7 +156,7 @@ final class IOSTOFUServerAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
         let openSSHLine = String(openSSHPublicKey: hostKey)
         let parsed = IOSHostKeyVerifier.parseOpenSSHPublicKeyString(openSSHLine)
 
-        let result = verifier.evaluatePresentedKey(
+        let result = verifier.evaluateOrAutoTrustPresentedKey(
             host: host,
             port: port,
             serverId: serverId,

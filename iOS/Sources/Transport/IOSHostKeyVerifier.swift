@@ -112,6 +112,52 @@ public final class IOSHostKeyVerifier: HostKeyVerifying, @unchecked Sendable {
         }
     }
 
+    /// Evaluates the server's presented key and automatically trusts & persists unknown hosts on first connection.
+    public func evaluateOrAutoTrustPresentedKey(
+        host: String,
+        port: Int,
+        serverId: UUID,
+        keyType: String,
+        publicKeyLine: String,
+        fingerprintSHA256: String
+    ) -> HostKeyVerificationResult {
+        let key = endpointKey(host: host, port: port)
+        let challenge = HostKeyChallenge(
+            serverId: serverId,
+            host: host,
+            port: port,
+            keyType: keyType,
+            fingerprintSHA256: fingerprintSHA256,
+            publicKeyLine: publicKeyLine
+        )
+
+        return lock.withLock {
+            if let existing = recordsByEndpoint[key] {
+                if existing.fingerprintSHA256 == fingerprintSHA256 && existing.keyType == keyType {
+                    return .trusted
+                }
+                return .mismatch(expectedFingerprint: existing.fingerprintSHA256, actual: challenge)
+            }
+
+            let record = TrustedHostKeyRecord(
+                host: host,
+                port: port,
+                keyType: keyType,
+                fingerprintSHA256: fingerprintSHA256,
+                publicKeyLine: publicKeyLine,
+                trustedAt: Date()
+            )
+            recordsByEndpoint[key] = record
+            do {
+                try saveToDiskLocked()
+                return .trusted
+            } catch {
+                recordsByEndpoint.removeValue(forKey: key)
+                return .failed("自动保存主机指纹失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     /// Returns all currently trusted host records sorted by endpoint.
     public func listTrustedHosts() -> [TrustedHostKeyRecord] {
         lock.withLock {
