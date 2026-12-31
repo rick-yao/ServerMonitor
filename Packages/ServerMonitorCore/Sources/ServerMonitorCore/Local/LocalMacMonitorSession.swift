@@ -27,6 +27,11 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
     private var previousDiskBytes: (read: UInt64, write: UInt64)?
     private var previousSampleDate: Date?
 
+    // Throttled local process state (avoid spawning setuid /bin/ps more often than every 3s)
+    private var cachedProcessSummary: ProcessThreadSummary = .empty
+    private var cachedTopProcesses: [ProcessEntry] = []
+    private var lastProcessPoll: Date?
+
     // Throttled local container state (only queried every 10s if docker/podman binary exists)
     private var cachedContainers: ContainerSummary = .unavailable
     private var lastContainerPoll: Date?
@@ -99,6 +104,11 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
 
     public func setProcessCollectionEnabled(_ enabled: Bool) async {
         self.includeProcesses = enabled
+        if !enabled {
+            cachedProcessSummary = .empty
+            cachedTopProcesses = []
+            lastProcessPoll = nil
+        }
     }
 
     public func pause() async {
@@ -124,6 +134,7 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         previousNetCounters.removeAll(keepingCapacity: true)
         previousDiskBytes = nil
         previousSampleDate = nil
+        lastProcessPoll = nil
     }
 
     private func emitSampleFrame() {
@@ -193,7 +204,7 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         guard emit else { return nil }
 
         let (procSummary, topProcesses) = includeProcesses
-            ? Self.sampleProcesses()
+            ? sampleProcessesThrottled(now: now)
             : (ProcessThreadSummary.empty, [])
         let containers = sampleContainersIfAvailable(now: now)
 
@@ -727,29 +738,41 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
 
     // MARK: - Processes & Threads
 
+    private func sampleProcessesThrottled(now: Date) -> (ProcessThreadSummary, [ProcessEntry]) {
+        if let last = lastProcessPoll, now.timeIntervalSince(last) < 3.0 {
+            return (cachedProcessSummary, cachedTopProcesses)
+        }
+        lastProcessPoll = now
+        let sampled = Self.sampleProcesses()
+        cachedProcessSummary = sampled.0
+        cachedTopProcesses = sampled.1
+        return sampled
+    }
+
     private static func sampleProcesses() -> (ProcessThreadSummary, [ProcessEntry]) {
         // Fast native total process count via proc_listallpids
         let pidBufferCount = Int(proc_listallpids(nil, 0))
         let totalProcsHint = max(0, pidBufferCount)
 
-        // Single lightweight `/bin/ps` sorted by CPU descending (top 20 + total count)
-        let output = runQuickCommand("/bin/ps", arguments: ["-Arco", "pid=,user=,%cpu=,%mem=,comm="], timeoutSeconds: 1.5)
-        guard let output, !output.isEmpty else {
+        // Single lightweight `/bin/ps` sorted by CPU descending (top 20 + total count),
+        // excluding the spawned `ps` process itself so it never pollutes Top Processes.
+        let result = runQuickCommandWithPID("/bin/ps", arguments: ["-Arco", "pid=,user=,%cpu=,%mem=,comm="], timeoutSeconds: 1.5)
+        guard let result, !result.output.isEmpty else {
             return (
                 ProcessThreadSummary(totalProcesses: totalProcsHint, totalThreads: totalProcsHint, runningThreads: 0, blockedThreads: 0),
                 []
             )
         }
 
+        let selfPsPid = Int(result.pid)
         var top: [ProcessEntry] = []
         top.reserveCapacity(20)
         var totalListed = 0
         var activeCount = 0
 
-        for rawLine in output.split(whereSeparator: \.isNewline) {
+        for rawLine in result.output.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
-            totalListed += 1
 
             // Split first 4 whitespace-delimited columns, keep remainder as command name (preserves spaces)
             let parts = splitLeadingFields(line, count: 4)
@@ -759,6 +782,10 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
                   let memPct = Double(parts[3]) else {
                 continue
             }
+            if pid == selfPsPid {
+                continue
+            }
+            totalListed += 1
             if cpuPct >= 1.0 {
                 activeCount += 1
             }
@@ -929,6 +956,18 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
     }
 
     private static func runQuickCommand(_ path: String, arguments: [String], timeoutSeconds: TimeInterval) -> String? {
+        runQuickCommandWithPID(path, arguments: arguments, timeoutSeconds: timeoutSeconds)?.output
+    }
+
+    private static func runQuickCommandWithPID(
+        _ path: String,
+        arguments: [String],
+        timeoutSeconds: TimeInterval
+    ) -> (output: String, pid: Int32)? {
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = arguments
@@ -936,23 +975,48 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
 
+        let exited = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in
+            exited.signal()
+        }
+
         do {
             try proc.run()
         } catch {
+            proc.terminationHandler = nil
             return nil
         }
 
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while proc.isRunning && Date() < deadline {
-            usleep(10_000)
+        let pid = proc.processIdentifier
+        let readDone = DispatchSemaphore(value: 0)
+        let box = DataBox()
+        let readHandle = outPipe.fileHandleForReading
+
+        // Drain stdout concurrently so large process tables (> 64KB pipe buffer) can never deadlock.
+        DispatchQueue.global(qos: .utility).async {
+            box.data = readHandle.readDataToEndOfFile()
+            readDone.signal()
         }
-        if proc.isRunning {
-            proc.terminate()
+
+        let waitResult = exited.wait(timeout: .now() + timeoutSeconds)
+        if waitResult == .timedOut {
+            if proc.isRunning {
+                proc.terminate()
+            }
+            if exited.wait(timeout: .now() + 0.15) == .timedOut, proc.isRunning {
+                _ = kill(pid, SIGKILL)
+                _ = exited.wait(timeout: .now() + 0.1)
+            }
+            _ = readDone.wait(timeout: .now() + 0.2)
+            try? readHandle.close()
             return nil
         }
+
+        _ = readDone.wait(timeout: .now() + 0.5)
+        try? readHandle.close()
         guard proc.terminationStatus == 0 else { return nil }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8)
+        guard let output = String(data: box.data, encoding: .utf8) else { return nil }
+        return (output, pid)
     }
 }
 #endif

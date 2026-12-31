@@ -36,10 +36,11 @@ public enum CollectorFrameMarkers {
 /// and remote macOS (`Darwin`: `iostat`, `vm_stat`, `sysctl`, `netstat`, `ioreg`, `df`, `ps`, Docker/OrbStack/Podman).
 ///
 /// The script automatically detects the remote OS via `uname -s` at startup:
-/// - **Linux**: reads all 6 `/proc` files in a single `awk` pass, throttles `df`/`vnstat`/containers, and discovers Intel/AMD/NVIDIA GPUs.
+/// - **Linux**: reads `/proc` telemetry directly (including zero-`ps` real-time delta process CPU from `/proc/[0-9]*/stat`),
+///   throttles `df`/`vnstat`/containers/process scans, and discovers Intel/AMD/NVIDIA GPUs.
 /// - **macOS (Darwin)**: uses zero-dependency built-in CLI tools (zero `sudo`) to stream CPU, load, Memory/Swap,
 ///   Apple/Intel/AMD GPU (`IOAccelerator`), per-NIC network counters, disk I/O (`IOBlockStorageDriver`), APFS mounts,
-///   Top 20 processes, and optional Docker/OrbStack/Podman containers.
+///   throttled self-filtered Top 20 processes, and optional Docker/OrbStack/Podman containers.
 public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
     public let staticBeginMarker: String = CollectorFrameMarkers.staticBegin
     public let staticEndMarker: String = CollectorFrameMarkers.staticEnd
@@ -56,38 +57,225 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         let darwinProcessBlock: String
         if includeProcsFlag == 1 {
             linuxProcessBlock = """
+              if [ "$PROCS_ELAPSED" -ge 2 ]; then
+                PROCS_CACHE=$(
+                  printf '%s\\n' /proc/[0-9]* | awk \\
+                    -v self_sh="$$" \\
+                    -v ncpu="$CPU_LOGICAL" \\
+                    -v psize="$LINUX_PAGESIZE" \\
+                    -v memkb="$LINUX_MEMTOTAL_KB" \\
+                    -v clktck="$LINUX_CLK_TCK" \\
+                    -v state_in="$PROC_STATE_FILE" \\
+                    -v state_out="${PROC_STATE_FILE:+${PROC_STATE_FILE}.tmp}" '
+                    BEGIN {
+                      if (ncpu < 1) ncpu = 1
+                      if (psize < 1) psize = 4096
+                      if (clktck < 1) clktck = 100
+                      mem_bytes = memkb * 1024.0
+                      while ((getline pl < "/etc/passwd") > 0) {
+                        n = split(pl, pf, ":")
+                        if (n >= 3 && !(pf[3] in uid2name)) uid2name[pf[3]] = pf[1]
+                      }
+                      close("/etc/passwd")
+                      awk_pid = -1; awk_ppid = -1
+                      if ((getline sl < "/proc/self/stat") > 0) {
+                        if (match(sl, /\\(.*\\)/)) {
+                          awk_pid = substr(sl, 1, RSTART - 2) + 0
+                          split(substr(sl, RSTART + RLENGTH), sf)
+                          awk_ppid = sf[2] + 0
+                        }
+                      }
+                      close("/proc/self/stat")
+                      up_sec = 0
+                      if ((getline ul < "/proc/uptime") > 0) {
+                        split(ul, uf)
+                        up_sec = uf[1] + 0
+                      }
+                      close("/proc/uptime")
+                      cur_tot = 0
+                      if ((getline cl < "/proc/stat") > 0) {
+                        n = split(cl, cf)
+                        if (cf[1] == "cpu") {
+                          for (i = 2; i <= n && i <= 9; i++) cur_tot += cf[i] + 0
+                        }
+                      }
+                      close("/proc/stat")
+                      prev_tot = 0; has_prev = 0
+                      if (state_in != "") {
+                        if ((getline hdr < state_in) > 0) {
+                          split(hdr, hf)
+                          if (hf[1] == "TOT") {
+                            prev_tot = hf[2] + 0
+                            if (prev_tot > 0 && cur_tot > prev_tot) has_prev = 1
+                          }
+                        }
+                        if (has_prev) {
+                          while ((getline pv < state_in) > 0) {
+                            split(pv, pvf)
+                            prev_start[pvf[1]] = pvf[2]
+                            prev_ticks[pvf[1]] = pvf[3] + 0
+                          }
+                        }
+                        close(state_in)
+                      }
+                      dt_tot = has_prev ? (cur_tot - prev_tot) : 0
+                      if (state_out != "") {
+                        printf "TOT %.0f\\n", cur_tot > state_out
+                      }
+                      procs = 0; threads = 0; top_n = 0
+                    }
+                    {
+                      pid_str = $0
+                      sub(/^\\/proc\\//, "", pid_str)
+                      if (pid_str !~ /^[0-9]+$/) next
+                      pid = pid_str + 0
+                      if (pid == self_sh || pid == awk_pid || (awk_ppid > 1 && pid == awk_ppid)) next
+                      sf_path = $0 "/stat"
+                      if ((getline line < sf_path) <= 0) { close(sf_path); next }
+                      close(sf_path)
+                      if (!match(line, /\\(.*\\)/)) next
+                      comm = substr(line, RSTART + 1, RLENGTH - 2)
+                      after = substr(line, RSTART + RLENGTH)
+                      nf = split(after, f)
+                      if (nf < 22) next
+                      ppid = f[2] + 0
+                      if ((self_sh > 1 && ppid == self_sh) || (awk_ppid > 1 && ppid == awk_ppid)) next
+                      utime = f[12] + 0
+                      stime = f[13] + 0
+                      nlwp = f[18] + 0
+                      if (nlwp < 1) nlwp = 1
+                      st = f[20]
+                      rss = f[22] + 0
+                      pticks = utime + stime
+                      procs++
+                      threads += nlwp
+                      if (state_out != "") {
+                        printf "%d %s %.0f\\n", pid, st, pticks > state_out
+                      }
+                      if (has_prev && dt_tot > 0) {
+                        if ((pid in prev_start) && prev_start[pid] == st) {
+                          dp = pticks - prev_ticks[pid]
+                          if (dp < 0) dp = 0
+                        } else {
+                          dp = pticks
+                          if (dp > dt_tot) dp = dt_tot
+                        }
+                        pcpu = (dp / dt_tot) * ncpu * 100.0
+                      } else {
+                        age = up_sec * clktck - (st + 0)
+                        if (age < clktck) age = clktck
+                        pcpu = (pticks / age) * 100.0
+                      }
+                      max_cpu = ncpu * 100.0
+                      if (pcpu > max_cpu) pcpu = max_cpu
+                      if (pcpu < 0) pcpu = 0
+                      pmem = (mem_bytes > 0) ? ((rss * psize) / mem_bytes) * 100.0 : 0.0
+                      if (pmem > 100.0) pmem = 100.0
+                      if (pmem < 0) pmem = 0.0
+                      if (top_n < 20 || pcpu > top_cpu[top_n] || (pcpu == top_cpu[top_n] && pmem > top_mem[top_n])) {
+                        pos = (top_n < 20) ? ++top_n : 20
+                        while (pos > 1 && (pcpu > top_cpu[pos - 1] || (pcpu == top_cpu[pos - 1] && pmem > top_mem[pos - 1]))) {
+                          top_pid[pos] = top_pid[pos - 1]
+                          top_nlwp[pos] = top_nlwp[pos - 1]
+                          top_cpu[pos] = top_cpu[pos - 1]
+                          top_mem[pos] = top_mem[pos - 1]
+                          top_comm[pos] = top_comm[pos - 1]
+                          pos--
+                        }
+                        top_pid[pos] = pid
+                        top_nlwp[pos] = nlwp
+                        top_cpu[pos] = pcpu
+                        top_mem[pos] = pmem
+                        top_comm[pos] = comm
+                      }
+                    }
+                    END {
+                      if (state_out != "") close(state_out)
+                      printf "PROCS_TOTAL=%d\\nTHREADS_TOTAL=%d\\n", procs, threads
+                      for (i = 1; i <= top_n; i++) {
+                        usr = "?"
+                        st_path = "/proc/" top_pid[i] "/status"
+                        while ((getline stl < st_path) > 0) {
+                          if (stl ~ /^Uid:/) {
+                            split(stl, uf)
+                            uid = uf[2]
+                            usr = (uid in uid2name) ? uid2name[uid] : uid
+                            break
+                          }
+                        }
+                        close(st_path)
+                        c = top_comm[i]
+                        gsub(/[\\r\\n\\t]+/, " ", c)
+                        if (c == "") c = "?"
+                        printf "%d %d %.1f %.1f %s %s\\n", top_pid[i], top_nlwp[i], top_cpu[i], top_mem[i], usr, c
+                      }
+                    }
+                  ' 2>/dev/null || true
+                )
+                if [ -n "$PROC_STATE_FILE" ] && [ -f "${PROC_STATE_FILE}.tmp" ]; then
+                  mv -f "${PROC_STATE_FILE}.tmp" "$PROC_STATE_FILE" 2>/dev/null || true
+                fi
+                PROCS_ELAPSED=0
+              fi
               printf '%s\\n' '\(CollectorFrameMarkers.procs)'
-              ps -eo pid=,nlwp=,pcpu=,pmem=,user=,comm= --sort=-pcpu 2>/dev/null | awk '
-                NF >= 6 {
-                  procs++
-                  threads += $2
-                  if (procs <= 20) top[procs] = $0
-                }
-                END {
-                  printf "PROCS_TOTAL=%d\\nTHREADS_TOTAL=%d\\n", procs, threads
-                  for (i = 1; i <= procs && i <= 20; i++) print top[i]
-                }
-              ' || true
+              if [ -n "$PROCS_CACHE" ]; then
+                printf '%s\\n' "$PROCS_CACHE"
+              fi
+              PROCS_ELAPSED=$((PROCS_ELAPSED + INTERVAL))
             """
             darwinProcessBlock = """
+              if [ "$PROCS_ELAPSED" -ge 3 ]; then
+                PROCS_CACHE=$(
+                  ps -Arco pid=,ppid=,pcpu=,pmem=,user=,comm= 2>/dev/null | awk -v self_sh="$$" '
+                    function is_self(p,    d) {
+                      d = 0
+                      while (p > 1 && d < 6) {
+                        if (p == self_sh) return 1
+                        if (!(p in parent_of)) break
+                        p = parent_of[p]
+                        d++
+                      }
+                      return (p == self_sh) ? 1 : 0
+                    }
+                    NF >= 6 {
+                      pid = $1 + 0; ppid = $2 + 0; pcpu = $3; pmem = $4; usr = $5
+                      parent_of[pid] = ppid
+                      all_n++
+                      all_pid[all_n] = pid
+                      if (cand_n < 30) {
+                        cmd = ""
+                        for (i = 6; i <= NF; i++) cmd = (i == 6 ? $i : cmd " " $i)
+                        n = split(cmd, parts, "/")
+                        if (n > 1 && parts[n] != "") cmd = parts[n]
+                        cand_n++
+                        c_pid[cand_n] = pid
+                        c_row[cand_n] = pid " 1 " pcpu " " pmem " " usr " " cmd
+                      }
+                    }
+                    END {
+                      procs = 0
+                      for (i = 1; i <= all_n; i++) {
+                        if (!is_self(all_pid[i])) procs++
+                      }
+                      out_n = 0
+                      for (i = 1; i <= cand_n && out_n < 20; i++) {
+                        if (!is_self(c_pid[i])) {
+                          out_n++
+                          out[out_n] = c_row[i]
+                        }
+                      }
+                      printf "PROCS_TOTAL=%d\\nTHREADS_TOTAL=%d\\n", procs, procs
+                      for (i = 1; i <= out_n; i++) print out[i]
+                    }
+                  ' || true
+                )
+                PROCS_ELAPSED=0
+              fi
               printf '%s\\n' '\(CollectorFrameMarkers.procs)'
-              ps -Arco pid=,pcpu=,pmem=,user=,comm= 2>/dev/null | awk '
-                NF >= 5 {
-                  procs++
-                  if (procs <= 20) {
-                    pid = $1; pcpu = $2; pmem = $3; usr = $4
-                    cmd = ""
-                    for (i = 5; i <= NF; i++) cmd = (i == 5 ? $i : cmd " " $i)
-                    n = split(cmd, parts, "/")
-                    if (n > 1 && parts[n] != "") cmd = parts[n]
-                    top[procs] = pid " 1 " pcpu " " pmem " " usr " " cmd
-                  }
-                }
-                END {
-                  printf "PROCS_TOTAL=%d\\nTHREADS_TOTAL=%d\\n", procs, procs
-                  for (i = 1; i <= procs && i <= 20; i++) print top[i]
-                }
-              ' || true
+              if [ -n "$PROCS_CACHE" ]; then
+                printf '%s\\n' "$PROCS_CACHE"
+              fi
+              PROCS_ELAPSED=$((PROCS_ELAPSED + INTERVAL))
             """
         } else {
             linuxProcessBlock = """
@@ -107,6 +295,8 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         TAB=$(printf '\\t')
         C_STATS_FILE=""
         C_STATS_PID=""
+        PROC_STATE_FILE=""
+        PROCS_CACHE=""
         IGT_SLOT=""
         IGT_FILE=""
         IGT_PID=""
@@ -123,6 +313,9 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
           if [ -n "$C_STATS_FILE" ]; then
             rm -f "$C_STATS_FILE" "${C_STATS_FILE}.tmp" 2>/dev/null || true
           fi
+          if [ -n "$PROC_STATE_FILE" ]; then
+            rm -f "$PROC_STATE_FILE" "${PROC_STATE_FILE}.tmp" 2>/dev/null || true
+          fi
           if [ -n "$IGT_PID" ]; then
             kill "$IGT_PID" 2>/dev/null || true
           fi
@@ -135,6 +328,7 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
 
         INTERVAL=\(clampedInterval)
         DF_ELAPSED=10
+        PROCS_ELAPSED=3
         VNSTAT_ELAPSED=60
         C_PS_ELAPSED=6
         C_STATS_ELAPSED=10
@@ -465,6 +659,20 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
             printf '%s\\n' '\(frameEndMarker)' || sm_cleanup
           done
           sm_cleanup
+        fi
+
+        # Linux process sampling constants (zero-ps /proc delta collector)
+        LINUX_PAGESIZE=$(getconf PAGESIZE 2>/dev/null || getconf PAGE_SIZE 2>/dev/null || echo 4096)
+        case "$LINUX_PAGESIZE" in *[!0-9]*|"") LINUX_PAGESIZE=4096 ;; esac
+        LINUX_CLK_TCK=$(getconf CLK_TCK 2>/dev/null || echo 100)
+        case "$LINUX_CLK_TCK" in *[!0-9]*|"") LINUX_CLK_TCK=100 ;; esac
+        LINUX_MEMTOTAL_KB=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+        case "$LINUX_MEMTOTAL_KB" in *[!0-9]*|"") LINUX_MEMTOTAL_KB=0 ;; esac
+        if [ "\(includeProcsFlag)" = "1" ]; then
+          PROC_STATE_FILE=$(mktemp /tmp/sm_procs.XXXXXX 2>/dev/null || printf '/tmp/sm_procs.%s' "$$")
+          if ! : > "$PROC_STATE_FILE" 2>/dev/null; then
+            PROC_STATE_FILE=""
+          fi
         fi
 
         # Static GPU discovery (Intel iGPU/dGPU, AMD APU/dGPU, NVIDIA dGPU; skips virtual VGA & SR-IOV host VFs)

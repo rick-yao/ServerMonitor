@@ -368,6 +368,177 @@ struct ServerMonitorCoreTests {
         #expect(!latest.snapshot.network.interfaces.isEmpty)
         #expect(latest.snapshot.filteredDiskMounts(showAll: false).contains(where: { $0.mountPoint == "/" }))
         #expect(!latest.snapshot.topProcesses.isEmpty)
+        #expect(latest.snapshot.topProcesses.count <= 20)
+    }
+
+    @Test("Linux collector uses zero-ps /proc delta awk with self-exclusion and accurate CPU math")
+    func linuxZeroPsProcDeltaCollectorContract() async throws {
+        let provider = RemoteCollectorScriptProvider()
+        let script = provider.makeCollectorScript(intervalSeconds: 2, includeProcesses: true)
+
+        // Verify Linux branch does not invoke `ps -eo` and cleans up its process state file
+        #expect(!script.contains("ps -eo"))
+        #expect(script.contains("/proc/[0-9]*"))
+        #expect(script.contains("rm -f \"$PROC_STATE_FILE\" \"${PROC_STATE_FILE}.tmp\""))
+
+        // Extract the exact awk program embedded in the Linux process block and execute it
+        // against a synthetic /proc root across two ticks to verify real-time delta math.
+        let startMarker = "printf '%s\\n' /proc/[0-9]* | awk"
+        let startRange = try #require(script.range(of: startMarker))
+        let afterStart = script[startRange.upperBound...]
+        let firstQuote = try #require(afterStart.range(of: " '"))
+        let endQuote = try #require(afterStart.range(of: "' 2>/dev/null || true"))
+        let rawAwk = String(afterStart[firstQuote.upperBound..<endQuote.lowerBound])
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sm-proc-test-\(UUID().uuidString)", isDirectory: true)
+        let procDir = tmpDir.appendingPathComponent("proc", isDirectory: true)
+        try FileManager.default.createDirectory(at: procDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let passwdURL = tmpDir.appendingPathComponent("passwd")
+        try "root:x:0:0:root:/root:/bin/bash\npostgres:x:101:101:PostgreSQL:/var/lib/postgresql:/bin/bash\n"
+            .write(to: passwdURL, atomically: true, encoding: .utf8)
+
+        // Helper to write a synthetic /proc/<pid>/{stat,status}
+        func writeProc(
+            pid: Int,
+            comm: String,
+            ppid: Int,
+            utime: Int,
+            stime: Int,
+            nlwp: Int,
+            starttime: Int,
+            rssPages: Int,
+            uid: Int
+        ) throws {
+            let dir = procDir.appendingPathComponent("\(pid)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            // Fields after (comm): state(3) ppid(4) pgrp(5) sess(6) tty(7) tpgid(8) flags(9)
+            // minflt(10) cminflt(11) majflt(12) cmajflt(13) utime(14) stime(15) cutime(16) cstime(17)
+            // prio(18) nice(19) nlwp(20) itreal(21) starttime(22) vsize(23) rss(24)
+            let stat = "\(pid) (\(comm)) S \(ppid) 1 1 0 -1 4194304 0 0 0 0 \(utime) \(stime) 0 0 20 0 \(nlwp) 0 \(starttime) 0 \(rssPages)\n"
+            try stat.write(to: dir.appendingPathComponent("stat"), atomically: true, encoding: .utf8)
+            let status = "Name:\t\(comm)\nUid:\t\(uid)\t\(uid)\t\(uid)\t\(uid)\n"
+            try status.write(to: dir.appendingPathComponent("status"), atomically: true, encoding: .utf8)
+        }
+
+        // Write /proc/self/stat (simulate awk PID 9001, ppid 9000)
+        let selfDir = procDir.appendingPathComponent("self", isDirectory: true)
+        try FileManager.default.createDirectory(at: selfDir, withIntermediateDirectories: true)
+        try "9001 (awk) R 9000 9000 9000 0 -1 0 0 0 0 0 5 5 0 0 20 0 1 0 99999 0 100\n"
+            .write(to: selfDir.appendingPathComponent("stat"), atomically: true, encoding: .utf8)
+
+        // Rewrite hardcoded /proc and /etc/passwd paths in awk program to point to tmpDir
+        let escapedProc = procDir.path.replacingOccurrences(of: "/", with: "\\/")
+        let patchedAwk = rawAwk
+            .replacingOccurrences(of: "/etc/passwd", with: passwdURL.path)
+            .replacingOccurrences(of: "^\\/proc\\/", with: "^\(escapedProc)\\/")
+            .replacingOccurrences(of: "\"/proc/", with: "\"\(procDir.path)/")
+
+        let stateFile = tmpDir.appendingPathComponent("procs.state").path
+        let stateTmp = stateFile + ".tmp"
+
+        func runAwkTick(pids: [Int], totalCpuJiffies: Int, uptimeSec: Int) throws -> String {
+            try "\(uptimeSec).00 \(uptimeSec * 4).00\n"
+                .write(to: procDir.appendingPathComponent("uptime"), atomically: true, encoding: .utf8)
+            try "cpu  \(totalCpuJiffies) 0 0 0 0 0 0 0 0 0\n"
+                .write(to: procDir.appendingPathComponent("stat"), atomically: true, encoding: .utf8)
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/awk")
+            proc.arguments = [
+                "-v", "self_sh=8000",
+                "-v", "ncpu=4",
+                "-v", "psize=4096",
+                "-v", "memkb=1048576", // 1 GiB
+                "-v", "clktck=100",
+                "-v", "state_in=\(stateFile)",
+                "-v", "state_out=\(stateTmp)",
+                patchedAwk
+            ]
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardInput = inPipe
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+            try proc.run()
+            let inputLines = pids.map { "\(procDir.path)/\($0)" }.joined(separator: "\n") + "\n"
+            inPipe.fileHandleForWriting.write(Data(inputLines.utf8))
+            try inPipe.fileHandleForWriting.close()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let errText = String(data: errData, encoding: .utf8) ?? ""
+            #expect(proc.terminationStatus == 0, "awk failed: \(errText)")
+            if FileManager.default.fileExists(atPath: stateTmp) {
+                try? FileManager.default.removeItem(atPath: stateFile)
+                try FileManager.default.moveItem(atPath: stateTmp, toPath: stateFile)
+            }
+            return String(data: outData, encoding: .utf8) ?? ""
+        }
+
+        // Tick 1: 4 cores, uptime 1000s (100000 ticks), total jiffies = 400000
+        try writeProc(pid: 100, comm: "postgres", ppid: 1, utime: 1000, stime: 200, nlwp: 8, starttime: 1000, rssPages: 26214, uid: 101)
+        try writeProc(pid: 200, comm: "Web (Worker) 1", ppid: 1, utime: 500, stime: 100, nlwp: 4, starttime: 2000, rssPages: 13107, uid: 9999)
+        // Collector shell (8000), its child (8001), subshell (9000), and awk (9001) must ALL be excluded!
+        try writeProc(pid: 8000, comm: "sh", ppid: 1, utime: 10, stime: 10, nlwp: 1, starttime: 99990, rssPages: 100, uid: 0)
+        try writeProc(pid: 8001, comm: "ps", ppid: 8000, utime: 50, stime: 50, nlwp: 1, starttime: 99999, rssPages: 100, uid: 0)
+        try writeProc(pid: 9000, comm: "sh", ppid: 8000, utime: 5, stime: 5, nlwp: 1, starttime: 99999, rssPages: 100, uid: 0)
+        try writeProc(pid: 9001, comm: "awk", ppid: 9000, utime: 50, stime: 50, nlwp: 1, starttime: 99999, rssPages: 100, uid: 0)
+
+        let out1 = try runAwkTick(pids: [100, 200, 8000, 8001, 9000, 9001], totalCpuJiffies: 400_000, uptimeSec: 1000)
+        #expect(out1.contains("PROCS_TOTAL=2"))
+        #expect(out1.contains("THREADS_TOTAL=12"))
+        #expect(!out1.contains("8000 "))
+        #expect(!out1.contains("8001 "))
+        #expect(!out1.contains("9001 "))
+
+        // Tick 2 (+2s across 4 cores => dt_tot = 800 jiffies):
+        // - PID 100 burns 200 ticks (1 full core) => 100.0%
+        // - PID 200 burns 0 ticks => 0.0%
+        // - PID 300 newly spawned short-lived command burns 5 ticks => (5/800)*4*100 = 2.5% (NOT 100%!)
+        try writeProc(pid: 100, comm: "postgres", ppid: 1, utime: 1150, stime: 250, nlwp: 8, starttime: 1000, rssPages: 26214, uid: 101)
+        try writeProc(pid: 200, comm: "Web (Worker) 1", ppid: 1, utime: 500, stime: 100, nlwp: 4, starttime: 2000, rssPages: 13107, uid: 9999)
+        try writeProc(pid: 300, comm: "shortcmd", ppid: 1, utime: 3, stime: 2, nlwp: 1, starttime: 100190, rssPages: 512, uid: 0)
+
+        let out2 = try runAwkTick(pids: [100, 200, 300, 8000, 8001, 9000, 9001], totalCpuJiffies: 400_800, uptimeSec: 1002)
+
+        // Feed exact output through LinuxMetricsParser to validate wire format compatibility
+        let parser = LinuxMetricsParser()
+        let frameRaw = """
+        ---UPTIME---
+        1002.00 4008.00
+        ---PROCS---
+        \(out2)
+        """
+        let parsed = try await parser.parseMetricFrame(
+            frameRaw,
+            timestamp: Date(timeIntervalSince1970: 1_750_000_000),
+            latencyMs: 5.0,
+            includeVirtualNetwork: false
+        )
+        let snap = parsed.snapshot
+        #expect(snap.processSummary.totalProcesses == 3)
+        #expect(snap.processSummary.totalThreads == 13)
+        #expect(snap.topProcesses.count == 3)
+        // Top 1: postgres at 100.0% CPU, ~10.0% MEM, user "postgres"
+        #expect(snap.topProcesses[0].pid == 100)
+        #expect(snap.topProcesses[0].command == "postgres")
+        #expect(snap.topProcesses[0].user == "postgres")
+        #expect(snap.topProcesses[0].threadCount == 8)
+        #expect(abs(snap.topProcesses[0].cpuPercent - 100.0) < 0.05)
+        #expect(abs(snap.topProcesses[0].memoryPercent - 10.0) < 0.15)
+        // Top 2: shortcmd at 2.5% CPU (not 100%!), user "root"
+        #expect(snap.topProcesses[1].pid == 300)
+        #expect(snap.topProcesses[1].user == "root")
+        #expect(abs(snap.topProcesses[1].cpuPercent - 2.5) < 0.05)
+        // Top 3: Web (Worker) 1 preserves spaces & nested parens, numeric UID fallback "9999"
+        #expect(snap.topProcesses[2].pid == 200)
+        #expect(snap.topProcesses[2].command == "Web (Worker) 1")
+        #expect(snap.topProcesses[2].user == "9999")
+        #expect(abs(snap.topProcesses[2].cpuPercent - 0.0) < 0.05)
     }
 
     @Test("LocalMacMonitorSession in ServerMonitorCore collects static info and live telemetry")
@@ -376,7 +547,7 @@ struct ServerMonitorCoreTests {
         #expect(info.osName == "macOS")
         #expect(info.logicalCores >= 1)
 
-        let session = LocalMacMonitorSession(initialInterval: .oneSecond, includeProcesses: false)
+        let session = LocalMacMonitorSession(initialInterval: .oneSecond, includeProcesses: true)
         await session.start()
         defer { session.terminateImmediately() }
 
@@ -384,6 +555,9 @@ struct ServerMonitorCoreTests {
         for await event in session.events {
             if case .metricFrame(let frame) = event {
                 #expect(frame.snapshot.memory.totalBytes > 0)
+                #expect(frame.snapshot.processSummary.totalProcesses > 0)
+                #expect(!frame.snapshot.topProcesses.isEmpty)
+                #expect(frame.snapshot.topProcesses.count <= 20)
                 gotFrame = true
                 break
             }

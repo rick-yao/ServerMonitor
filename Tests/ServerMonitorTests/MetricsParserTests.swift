@@ -39,7 +39,12 @@ struct MetricsParserTests {
 
             if includeProcs {
                 #expect(script.contains("---PROCS---"))
-                #expect(script.contains("ps -eo pid=,nlwp=,pcpu=,pmem=,user=,comm="))
+                // Linux uses zero-ps /proc delta sampling (avoids `ps` self-reporting 100% CPU)
+                #expect(!script.contains("ps -eo"))
+                #expect(script.contains("/proc/[0-9]*"))
+                #expect(script.contains("PROC_STATE_FILE"))
+                // Remote macOS excludes collector shell descendants via ppid
+                #expect(script.contains("ps -Arco pid=,ppid=,pcpu=,pmem=,user=,comm="))
             } else {
                 #expect(!script.contains("---PROCS---"))
             }
