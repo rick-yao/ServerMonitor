@@ -622,7 +622,8 @@ struct ServerMonitorCoreTests {
         // Individual Core 0/1, NVMe Sensor 1, bogus sensors, and duplicate TZ zones must be filtered/deduped
         #expect(thermal.sensors.count == 4)
         #expect(thermal.sensors.map(\.category) == [.cpu, .gpu, .motherboard, .disk])
-        #expect(thermal.sensors.first(where: { $0.category == .disk })?.celsius == 41.5)
+        let diskTemp = thermal.sensors.first(where: { $0.category == .disk })?.celsius
+        #expect(diskTemp == 41.5)
 
         // Thermal-zone-only ARM SBC frame (e.g. Raspberry Pi)
         let armFrame = """
@@ -657,7 +658,9 @@ struct ServerMonitorCoreTests {
         )
         #expect(darwinParsed.snapshot.thermal.cpuCelsius == 51.4)
         #expect(darwinParsed.snapshot.thermal.gpuCelsius == 44.2)
-        #expect(darwinParsed.snapshot.thermal.sensors.contains(where: { $0.category == .battery && abs($0.celsius - 31.25) < 0.01 }))
+        let batteryTemp = darwinParsed.snapshot.thermal.sensors.first(where: { $0.category == .battery })?.celsius
+        #expect(batteryTemp != nil)
+        #expect(abs((batteryTemp ?? 0) - 31.25) < 0.01)
 
         // Cloud VM with no thermal section -> cleanly empty
         let vmFrame = """
