@@ -115,6 +115,7 @@ struct ServerDetailView: View {
                     history: window,
                     timeRange: range,
                     referenceDate: refDate,
+                    thermal: snapshot.thermal,
                     isCompactColumn: true
                 )
 
@@ -147,6 +148,7 @@ struct ServerDetailView: View {
                     timeRange: range,
                     defaultShowAllMounts: store.settings.showAllDiskMounts,
                     referenceDate: refDate,
+                    thermal: snapshot.thermal,
                     isWideLayout: false
                 )
 
@@ -163,6 +165,7 @@ struct ServerDetailView: View {
                 history: window,
                 timeRange: range,
                 referenceDate: refDate,
+                thermal: snapshot.thermal,
                 isCompactColumn: false
             )
 
@@ -195,6 +198,7 @@ struct ServerDetailView: View {
                     timeRange: range,
                     defaultShowAllMounts: store.settings.showAllDiskMounts,
                     referenceDate: refDate,
+                    thermal: snapshot.thermal,
                     isWideLayout: false
                 )
 
@@ -211,6 +215,7 @@ struct ServerDetailView: View {
                 history: window,
                 timeRange: range,
                 referenceDate: refDate,
+                thermal: snapshot.thermal,
                 isCompactColumn: false
             )
 
@@ -239,6 +244,7 @@ struct ServerDetailView: View {
                 timeRange: range,
                 defaultShowAllMounts: store.settings.showAllDiskMounts,
                 referenceDate: refDate,
+                thermal: snapshot.thermal,
                 isWideLayout: false
             )
 
@@ -249,6 +255,10 @@ struct ServerDetailView: View {
         }
 
         // Kept outside the layout-mode branch so resizing across 820pt/1140pt preserves module @State!
+        if snapshot.thermal.hasTemperature {
+            ThermalModuleView(thermal: snapshot.thermal)
+        }
+
         if snapshot.gpus.hasGPU {
             GPUModuleView(
                 summary: snapshot.gpus,

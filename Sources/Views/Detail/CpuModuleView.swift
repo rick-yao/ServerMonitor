@@ -7,6 +7,7 @@ struct CpuModuleView: View {
     let history: [TimeSeriesPoint]
     let timeRange: ChartTimeRange
     let referenceDate: Date
+    var thermal: ThermalMetrics = .empty
     var isCompactColumn: Bool = true
 
     private var totalUsageColor: Color {
@@ -40,6 +41,22 @@ struct CpuModuleView: View {
                             .monospacedDigit()
 
                         Spacer(minLength: 4)
+
+                        if let temp = thermal.cpuCelsius ?? thermal.primaryCelsius {
+                            let tempColor = MetricPalette.temperatureColor(temp)
+                            HStack(spacing: 3) {
+                                Image(systemName: "thermometer.medium")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(formatTemperature(temp))
+                                    .font(AppTypography.pillValue)
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(tempColor)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(tempColor.opacity(0.12), in: Capsule())
+                            .help(thermalTooltip)
+                        }
 
                         if let info = staticInfo {
                             Text(info.coreSummary)
@@ -130,7 +147,25 @@ struct CpuModuleView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
                 .monospacedDigit()
+            if let temp = point.cpuTempCelsius {
+                Text(formatTemperature(temp))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(MetricPalette.temperatureColor(temp))
+                    .monospacedDigit()
+            }
         }
+    }
+
+    private var thermalTooltip: String {
+        if !thermal.sensors.isEmpty {
+            return thermal.sensors
+                .map { "\($0.name) \(formatTemperature($0.celsius, decimals: 1))" }
+                .joined(separator: " · ")
+        }
+        if let temp = thermal.cpuCelsius ?? thermal.primaryCelsius {
+            return "\(thermal.primaryLabel) 温度：\(formatTemperature(temp, decimals: 1))"
+        }
+        return "系统温度"
     }
 
     // MARK: - Compact Per-Core Usage

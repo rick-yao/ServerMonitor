@@ -198,7 +198,8 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         let network = sampleNetwork(dt: dt)
         let diskIO = sampleDiskIO(dt: dt)
         let mounts = Self.sampleDiskMounts()
-        let gpus = Self.sampleGPUs()
+        let thermal = emit ? MacThermalReader.sample() : .empty
+        let gpus = Self.sampleGPUs(gpuTemperatureCelsius: thermal.gpuCelsius)
         let uptime = Self.sampleUptime()
 
         guard emit else { return nil }
@@ -220,7 +221,8 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
             processSummary: procSummary,
             topProcesses: topProcesses,
             containers: containers,
-            gpus: gpus
+            gpus: gpus,
+            thermal: thermal
         )
         let point = snapshot.toTimeSeriesPoint(includeVirtualNetwork: includeVirtualNetwork())
         return ParsedMetricFrame(snapshot: snapshot, point: point)
@@ -640,7 +642,7 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
 
     // MARK: - GPU (IOKit IOAccelerator + Metal Fallback)
 
-    private static func sampleGPUs() -> GPUSummary {
+    private static func sampleGPUs(gpuTemperatureCelsius: Double? = nil) -> GPUSummary {
         guard let matching = IOServiceMatching("IOAccelerator") else {
             return .empty
         }
@@ -724,7 +726,7 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
                 memoryUsedBytes: inUseMem,
                 memoryTotalBytes: isUnified ? nil : totalMemBytes,
                 memoryIsShared: isUnified,
-                temperatureCelsius: nil,
+                temperatureCelsius: gpuTemperatureCelsius,
                 powerWatts: nil,
                 clockMHz: clockMHz,
                 maxClockMHz: nil,
@@ -1017,6 +1019,333 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         guard proc.terminationStatus == 0 else { return nil }
         guard let output = String(data: box.data, encoding: .utf8) else { return nil }
         return (output, pid)
+    }
+}
+
+// MARK: - Native Local Mac Hardware Thermal Reader (Apple Silicon IOHID + Intel AppleSMC)
+
+/// Zero-sudo, zero-subprocess macOS hardware thermal sensor reader.
+/// - Apple Silicon: reads IOKit HID thermal event services (`PrimaryUsagePage = 0xff00, PrimaryUsage = 5`).
+/// - Intel Mac fallback: reads standard `AppleSMC` temperature keys (`TC0P`/`TG0P`/`TH0a`/`TB0T`/`Ts0P`).
+private enum MacThermalReader {
+    private struct HIDAPI: @unchecked Sendable {
+        typealias CreateFn = @convention(c) (CFAllocator?) -> Unmanaged<CFTypeRef>?
+        typealias SetMatchingFn = @convention(c) (CFTypeRef, CFDictionary) -> Void
+        typealias CopyServicesFn = @convention(c) (CFTypeRef) -> Unmanaged<CFArray>?
+        typealias CopyPropertyFn = @convention(c) (CFTypeRef, CFString) -> Unmanaged<CFTypeRef>?
+        typealias CopyEventFn = @convention(c) (CFTypeRef, Int64, Int32, Int64) -> Unmanaged<CFTypeRef>?
+        typealias GetFloatValueFn = @convention(c) (CFTypeRef, UInt32) -> Double
+
+        let create: CreateFn
+        let setMatching: SetMatchingFn
+        let copyServices: CopyServicesFn
+        let copyProperty: CopyPropertyFn
+        let copyEvent: CopyEventFn
+        let getFloatValue: GetFloatValueFn
+
+        static let shared: HIDAPI? = {
+            guard let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW),
+                  let createSym = dlsym(handle, "IOHIDEventSystemClientCreate"),
+                  let setMatchSym = dlsym(handle, "IOHIDEventSystemClientSetMatching"),
+                  let copySvcsSym = dlsym(handle, "IOHIDEventSystemClientCopyServices"),
+                  let copyPropSym = dlsym(handle, "IOHIDServiceClientCopyProperty"),
+                  let copyEventSym = dlsym(handle, "IOHIDServiceClientCopyEvent"),
+                  let getFloatSym = dlsym(handle, "IOHIDEventGetFloatValue") else {
+                return nil
+            }
+            return HIDAPI(
+                create: unsafeBitCast(createSym, to: CreateFn.self),
+                setMatching: unsafeBitCast(setMatchSym, to: SetMatchingFn.self),
+                copyServices: unsafeBitCast(copySvcsSym, to: CopyServicesFn.self),
+                copyProperty: unsafeBitCast(copyPropSym, to: CopyPropertyFn.self),
+                copyEvent: unsafeBitCast(copyEventSym, to: CopyEventFn.self),
+                getFloatValue: unsafeBitCast(getFloatSym, to: GetFloatValueFn.self)
+            )
+        }()
+    }
+
+    static func sample() -> ThermalMetrics {
+        if let hid = sampleAppleSiliconHID(), hid.hasTemperature {
+            return hid
+        }
+        if let smc = sampleAppleSMC(), smc.hasTemperature {
+            return smc
+        }
+        if let batTemp = sampleBatteryTempFromIOReg() {
+            return ThermalMetrics(
+                sensors: [ThermalSensorReading(id: "mac-battery", name: "电池", category: .battery, celsius: batTemp)]
+            )
+        }
+        return .empty
+    }
+
+    private static func sampleAppleSiliconHID() -> ThermalMetrics? {
+        guard let api = HIDAPI.shared,
+              let clientUnmanaged = api.create(kCFAllocatorDefault) else {
+            return nil
+        }
+        let client = clientUnmanaged.takeRetainedValue()
+        let matching: [String: Any] = ["PrimaryUsagePage": 0xff00, "PrimaryUsage": 5]
+        api.setMatching(client, matching as CFDictionary)
+
+        guard let servicesUnmanaged = api.copyServices(client) else {
+            return nil
+        }
+        let services = servicesUnmanaged.takeRetainedValue() as [AnyObject]
+        guard !services.isEmpty else {
+            return nil
+        }
+
+        var pCoreTemps: [Double] = []
+        var eCoreTemps: [Double] = []
+        var socTemps: [Double] = []
+        var pmuDieTemps: [Double] = []
+        var gpuTemps: [Double] = []
+        var nandTemps: [Double] = []
+        var batteryTemps: [Double] = []
+
+        let kIOHIDEventTypeTemperature: Int64 = 15
+        let kIOHIDEventFieldTemperatureLevel: UInt32 = 15 << 16
+
+        for svc in services {
+            guard let eventUnmanaged = api.copyEvent(svc, kIOHIDEventTypeTemperature, 0, 0) else {
+                continue
+            }
+            let event = eventUnmanaged.takeRetainedValue()
+            let temp = api.getFloatValue(event, kIOHIDEventFieldTemperatureLevel)
+            guard temp.isFinite, temp >= 5.0, temp <= 125.0 else { continue }
+
+            let product: String = {
+                guard let propUnmanaged = api.copyProperty(svc, "Product" as CFString) else { return "" }
+                return (propUnmanaged.takeRetainedValue() as? String) ?? ""
+            }()
+            let lower = product.lowercased()
+
+            if lower.contains("pacc mtr") || lower.contains("pmu tdie") && lower.contains("cpu") {
+                pCoreTemps.append(temp)
+            } else if lower.contains("eacc mtr") {
+                eCoreTemps.append(temp)
+            } else if lower.contains("gpu mtr") {
+                gpuTemps.append(temp)
+            } else if lower.contains("soc mtr") || lower.contains("pmgr soc die") {
+                socTemps.append(temp)
+            } else if lower.contains("nand") {
+                nandTemps.append(temp)
+            } else if lower.contains("gas gauge battery") || lower.contains("battery") {
+                batteryTemps.append(temp)
+            } else if lower.contains("pmu tdie") || lower.contains("pmu2 tdie") {
+                pmuDieTemps.append(temp)
+            }
+        }
+
+        func average(_ values: [Double]) -> Double? {
+            guard !values.isEmpty else { return nil }
+            return values.reduce(0, +) / Double(values.count)
+        }
+
+        let pCoreAvg = average(pCoreTemps)
+        let eCoreAvg = average(eCoreTemps)
+        let socAvg = average(socTemps)
+        let pmuDieAvg = average(pmuDieTemps)
+        let gpuAvg = average(gpuTemps)
+        let nandAvg = average(nandTemps)
+        let batteryAvg = average(batteryTemps) ?? sampleBatteryTempFromIOReg()
+
+        let cpuCelsius: Double? = {
+            if let p = pCoreAvg, let e = eCoreAvg {
+                return (p + e) * 0.5
+            }
+            return pCoreAvg ?? eCoreAvg ?? pmuDieAvg ?? socAvg
+        }()
+
+        var sensors: [ThermalSensorReading] = []
+        if let p = pCoreAvg {
+            sensors.append(ThermalSensorReading(id: "mac-pacc", name: "CPU 性能核", category: .cpu, celsius: p))
+        }
+        if let e = eCoreAvg {
+            sensors.append(ThermalSensorReading(id: "mac-eacc", name: "CPU 能效核", category: .cpu, celsius: e))
+        }
+        if pCoreAvg == nil && eCoreAvg == nil, let die = pmuDieAvg {
+            sensors.append(ThermalSensorReading(id: "mac-die", name: "CPU 核心", category: .cpu, celsius: die))
+        }
+        if let gpu = gpuAvg {
+            sensors.append(ThermalSensorReading(id: "mac-gpu", name: "GPU 核心", category: .gpu, celsius: gpu))
+        }
+        if let soc = socAvg {
+            sensors.append(ThermalSensorReading(id: "mac-soc", name: "SoC 芯片", category: .motherboard, celsius: soc))
+        }
+        if let nand = nandAvg {
+            sensors.append(ThermalSensorReading(id: "mac-nand", name: "SSD 闪存", category: .disk, celsius: nand))
+        }
+        if let bat = batteryAvg {
+            sensors.append(ThermalSensorReading(id: "mac-battery", name: "电池", category: .battery, celsius: bat))
+        }
+
+        guard cpuCelsius != nil || gpuAvg != nil || socAvg != nil || !sensors.isEmpty else {
+            return nil
+        }
+        return ThermalMetrics(
+            cpuCelsius: cpuCelsius,
+            gpuCelsius: gpuAvg,
+            systemCelsius: socAvg,
+            sensors: sensors
+        )
+    }
+
+    // MARK: - Intel Mac AppleSMC Fallback (Exact 80-byte C struct layout)
+
+    private struct SMCVers {
+        var major: UInt8 = 0
+        var minor: UInt8 = 0
+        var build: UInt8 = 0
+        var reserved: UInt8 = 0
+        var release: UInt16 = 0
+    }
+
+    private struct SMCPLimitData {
+        var version: UInt16 = 0
+        var length: UInt16 = 0
+        var cpuPLimit: UInt32 = 0
+        var gpuPLimit: UInt32 = 0
+        var memPLimit: UInt32 = 0
+    }
+
+    private struct SMCKeyInfo {
+        var dataSize: UInt32 = 0
+        var dataType: UInt32 = 0
+        var dataAttributes: UInt8 = 0
+        var pad0: UInt8 = 0
+        var pad1: UInt8 = 0
+        var pad2: UInt8 = 0
+    }
+
+    private struct SMCKeyData {
+        var key: UInt32 = 0
+        var vers = SMCVers()
+        var pLimitData = SMCPLimitData()
+        var keyInfo = SMCKeyInfo()
+        var result: UInt8 = 0
+        var status: UInt8 = 0
+        var data8: UInt8 = 0
+        var pad: UInt8 = 0
+        var data32: UInt32 = 0
+        var bytes: (
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
+        ) = (0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0)
+    }
+
+    private static func fourCC(_ s: String) -> UInt32 {
+        s.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
+    }
+
+    private static func sampleAppleSMC() -> ThermalMetrics? {
+        guard MemoryLayout<SMCKeyData>.size == 80,
+              let matching = IOServiceMatching("AppleSMC") else {
+            return nil
+        }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+
+        var conn: io_connect_t = 0
+        guard IOServiceOpen(service, mach_task_self_, 0, &conn) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOServiceClose(conn) }
+
+        func readKey(_ key: String) -> Double? {
+            var input = SMCKeyData()
+            var output = SMCKeyData()
+            input.key = fourCC(key)
+            input.data8 = 9 // kSMCGetKeyInfo
+            var outSize = MemoryLayout<SMCKeyData>.size
+            guard IOConnectCallStructMethod(conn, 2, &input, MemoryLayout<SMCKeyData>.size, &output, &outSize) == KERN_SUCCESS,
+                  output.result == 0 else {
+                return nil
+            }
+            let dataSize = output.keyInfo.dataSize
+            let dataType = output.keyInfo.dataType
+            input.keyInfo.dataSize = dataSize
+            input.data8 = 5 // kSMCReadKey
+            outSize = MemoryLayout<SMCKeyData>.size
+            guard IOConnectCallStructMethod(conn, 2, &input, MemoryLayout<SMCKeyData>.size, &output, &outSize) == KERN_SUCCESS,
+                  output.result == 0 else {
+                return nil
+            }
+            let val: Double?
+            if dataType == fourCC("sp78") && dataSize == 2 {
+                let raw = (Int16(output.bytes.0) << 8) | Int16(output.bytes.1)
+                val = Double(raw) / 256.0
+            } else if dataType == fourCC("flt ") && dataSize == 4 {
+                let bits = UInt32(output.bytes.0)
+                    | (UInt32(output.bytes.1) << 8)
+                    | (UInt32(output.bytes.2) << 16)
+                    | (UInt32(output.bytes.3) << 24)
+                val = Double(Float(bitPattern: bits))
+            } else {
+                val = nil
+            }
+            guard let v = val, v.isFinite, v >= 5.0, v <= 125.0 else { return nil }
+            return v
+        }
+
+        func firstKey(_ keys: [String]) -> Double? {
+            for k in keys {
+                if let v = readKey(k) { return v }
+            }
+            return nil
+        }
+
+        let cpuTemp = firstKey(["TC0P", "TC0D", "TC0E", "TC0F", "TCXC", "TC0C"])
+        let gpuTemp = firstKey(["TG0P", "TG0D", "TG0E", "TG0F"])
+        let sysTemp = firstKey(["Ts0P", "Ta0P", "TA0P", "Tm0P"])
+        let ssdTemp = firstKey(["TH0a", "TH0b", "TH0A", "TH0B"])
+        let batTemp = firstKey(["TB0T", "TB1T", "TB2T"]) ?? sampleBatteryTempFromIOReg()
+
+        var sensors: [ThermalSensorReading] = []
+        if let c = cpuTemp {
+            sensors.append(ThermalSensorReading(id: "smc-cpu", name: "CPU 封装", category: .cpu, celsius: c))
+        }
+        if let g = gpuTemp {
+            sensors.append(ThermalSensorReading(id: "smc-gpu", name: "GPU 核心", category: .gpu, celsius: g))
+        }
+        if let s = sysTemp {
+            sensors.append(ThermalSensorReading(id: "smc-sys", name: "系统主板", category: .motherboard, celsius: s))
+        }
+        if let d = ssdTemp {
+            sensors.append(ThermalSensorReading(id: "smc-ssd", name: "SSD 闪存", category: .disk, celsius: d))
+        }
+        if let b = batTemp {
+            sensors.append(ThermalSensorReading(id: "smc-bat", name: "电池", category: .battery, celsius: b))
+        }
+
+        guard !sensors.isEmpty else { return nil }
+        return ThermalMetrics(
+            cpuCelsius: cpuTemp,
+            gpuCelsius: gpuTemp,
+            systemCelsius: sysTemp,
+            sensors: sensors
+        )
+    }
+
+    private static func sampleBatteryTempFromIOReg() -> Double? {
+        guard let matching = IOServiceMatching("AppleSmartBattery") else { return nil }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+
+        var propsRef: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let props = propsRef?.takeRetainedValue() as? [String: Any],
+              let raw = (props["Temperature"] as? NSNumber)?.doubleValue else {
+            return nil
+        }
+        let celsius = raw > 200.0 ? (raw / 100.0) : raw
+        guard celsius.isFinite, celsius >= 5.0, celsius <= 95.0 else { return nil }
+        return celsius
     }
 }
 #endif

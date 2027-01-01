@@ -24,6 +24,12 @@ enum MetricPalette {
         if percent >= 15 { return .blue }
         return .primary
     }
+
+    static func temperatureColor(_ celsius: Double) -> Color {
+        if celsius >= 80 { return .red }
+        if celsius >= 65 { return .orange }
+        return .teal
+    }
 }
 
 /// Shared zero-jitter horizontal capsule progress bar used across CPU, Memory, Disk, GPU, and Overview cards.

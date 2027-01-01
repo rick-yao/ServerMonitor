@@ -780,6 +780,31 @@ final class AppKitMenuBarPopoverController: NSViewController {
         )
         rows.append(contentsOf: [readRow, writeRow, procRow])
 
+        if snapshot.thermal.hasTemperature, let primaryTemp = snapshot.thermal.primaryCelsius {
+            var tempParts: [String] = []
+            if let cpuT = snapshot.thermal.cpuCelsius {
+                tempParts.append("CPU \(formatTemperature(cpuT))")
+            }
+            if let gpuT = snapshot.thermal.gpuCelsius {
+                tempParts.append("GPU \(formatTemperature(gpuT))")
+            }
+            if let sysT = snapshot.thermal.systemCelsius, tempParts.count < 2 {
+                tempParts.append("系统 \(formatTemperature(sysT))")
+            }
+            if tempParts.isEmpty {
+                tempParts.append(formatTemperature(primaryTemp))
+            }
+            let peak = snapshot.thermal.maxCelsius ?? primaryTemp
+            let tempColor: NSColor = peak >= 80 ? .systemRed : (peak >= 65 ? .systemOrange : .systemTeal)
+            let tempRow = makeKeyValueRow(
+                label: "系统温度",
+                value: tempParts.joined(separator: " · "),
+                valueColor: tempColor,
+                valueWeight: .semibold
+            )
+            rows.append(tempRow)
+        }
+
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
         stack.alignment = .leading

@@ -355,7 +355,17 @@ public enum PreviewFixtures {
                 blockedThreads: tick % 4 == 0 ? 1 : 0
             ),
             topProcesses: processes,
-            containers: containers
+            containers: containers,
+            thermal: ThermalMetrics(
+                cpuCelsius: clamp(47.2 + wave * 3.5, min: 35, max: 72),
+                gpuCelsius: nil,
+                systemCelsius: clamp(36.5 + ripple * 1.4, min: 28, max: 52),
+                sensors: [
+                    ThermalSensorReading(id: "cpu-pkg", name: "CPU 封装", category: .cpu, celsius: clamp(47.2 + wave * 3.5, min: 35, max: 72), criticalCelsius: 95),
+                    ThermalSensorReading(id: "sys-board", name: "主板系统", category: .motherboard, celsius: clamp(36.5 + ripple * 1.4, min: 28, max: 52), criticalCelsius: 80),
+                    ThermalSensorReading(id: "nvme0", name: "NVMe SSD", category: .disk, celsius: clamp(39.0 + wave * 1.8, min: 30, max: 65), criticalCelsius: 80)
+                ]
+            )
         )
     }
 
@@ -584,13 +594,24 @@ public enum PreviewFixtures {
                     memoryUsedBytes: UInt64(384 * 1024 * 1024),
                     memoryTotalBytes: nil,
                     memoryIsShared: true,
-                    temperatureCelsius: nil,
+                    temperatureCelsius: clamp(54.0 + wave * 4.5, min: 38, max: 78),
                     powerWatts: clamp(2.1 + wave * 1.4, min: 0.4, max: 6.5),
                     clockMHz: clamp(950 + wave * 350, min: 300, max: 1450),
                     maxClockMHz: 1450,
                     telemetrySource: .intelGpuTop
                 )
-            ])
+            ]),
+            thermal: ThermalMetrics(
+                cpuCelsius: clamp(68.4 + wave * 5.2, min: 48, max: 88),
+                gpuCelsius: clamp(54.0 + wave * 4.5, min: 38, max: 78),
+                systemCelsius: clamp(42.8 + ripple * 1.8, min: 32, max: 60),
+                sensors: [
+                    ThermalSensorReading(id: "cpu-tctl", name: "CPU Tctl", category: .cpu, celsius: clamp(68.4 + wave * 5.2, min: 48, max: 88), criticalCelsius: 95),
+                    ThermalSensorReading(id: "gpu-0", name: "Intel UHD 730", category: .gpu, celsius: clamp(54.0 + wave * 4.5, min: 38, max: 78), criticalCelsius: 95),
+                    ThermalSensorReading(id: "sys-acpi", name: "主板 ACPI", category: .motherboard, celsius: clamp(42.8 + ripple * 1.8, min: 32, max: 60), criticalCelsius: 85),
+                    ThermalSensorReading(id: "nvme0", name: "NVMe 0", category: .disk, celsius: clamp(44.5 + wave * 2.0, min: 34, max: 70), criticalCelsius: 82)
+                ]
+            )
         )
     }
 
@@ -744,6 +765,8 @@ public enum PreviewFixtures {
             ProcessEntry(pid: 1420, command: "Xcode", user: "rick", threadCount: 44, cpuPercent: 14.2, memoryPercent: 8.6),
             ProcessEntry(pid: 2658, command: "ServerMonitor", user: "rick", threadCount: 8, cpuPercent: 1.2, memoryPercent: 0.4)
         ]
+        let localCpuTemp = clamp(46.5 + 3.2 * sin(phase), min: 34, max: 78)
+        let localGpuTemp = clamp(40.8 + 2.6 * sin(phase * 0.5), min: 30, max: 74)
         let appleGPU = GPUDeviceMetrics(
             id: "iokit-gpu-0",
             cardName: "gpu0",
@@ -759,6 +782,7 @@ public enum PreviewFixtures {
             memoryUsedBytes: 420 * 1024 * 1024,
             memoryTotalBytes: nil,
             memoryIsShared: true,
+            temperatureCelsius: localGpuTemp,
             telemetrySource: .iokit,
             telemetryNote: "Apple 统一内存架构"
         )
@@ -775,7 +799,20 @@ public enum PreviewFixtures {
             processSummary: processSummary,
             topProcesses: topProcesses,
             containers: .unavailable,
-            gpus: GPUSummary(devices: [appleGPU])
+            gpus: GPUSummary(devices: [appleGPU]),
+            thermal: ThermalMetrics(
+                cpuCelsius: localCpuTemp,
+                gpuCelsius: localGpuTemp,
+                systemCelsius: clamp(42.2 + 1.8 * cos(phase * 0.4), min: 32, max: 68),
+                sensors: [
+                    ThermalSensorReading(id: "mac-pacc", name: "CPU 性能核", category: .cpu, celsius: localCpuTemp),
+                    ThermalSensorReading(id: "mac-eacc", name: "CPU 能效核", category: .cpu, celsius: clamp(41.2 + 1.6 * sin(phase), min: 30, max: 68)),
+                    ThermalSensorReading(id: "mac-soc", name: "SoC 芯片", category: .motherboard, celsius: clamp(42.2 + 1.8 * cos(phase * 0.4), min: 32, max: 68)),
+                    ThermalSensorReading(id: "mac-gpu", name: "GPU 核心", category: .gpu, celsius: localGpuTemp),
+                    ThermalSensorReading(id: "mac-nand", name: "SSD 闪存", category: .disk, celsius: 37.5),
+                    ThermalSensorReading(id: "mac-battery", name: "电池", category: .battery, celsius: 30.2)
+                ]
+            )
         )
     }
 

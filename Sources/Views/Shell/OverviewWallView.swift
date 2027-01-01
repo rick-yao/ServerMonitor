@@ -710,8 +710,21 @@ private struct ServerOverviewCard: View {
                 .font(AppTypography.codeMeta)
                 .lineLimit(1)
 
-                // Row 2: GPU / Containers / Threads badges (auto-wraps on narrow 3-col cards so values never truncate)
+                // Row 2: Thermal / GPU / Containers / Threads badges (auto-wraps on narrow 3-col cards so values never truncate)
                 MetadataFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                    if let temp = snapshot.thermal.primaryCelsius {
+                        footerMetaPill(
+                            icon: "thermometer.medium",
+                            iconColor: MetricPalette.temperatureColor(temp),
+                            text: MetricFormatters.formatTemperature(temp)
+                        )
+                        .help(
+                            snapshot.thermal.sensors.isEmpty
+                                ? "\(snapshot.thermal.primaryLabel) 温度 \(MetricFormatters.formatTemperature(temp, decimals: 1))"
+                                : snapshot.thermal.sensors.map { "\($0.name) \(MetricFormatters.formatTemperature($0.celsius, decimals: 1))" }.joined(separator: " · ")
+                        )
+                    }
+
                     if snapshot.gpus.hasGPU, let gpuPct = snapshot.gpus.maxUtilizationPercent {
                         footerMetaPill(
                             icon: "display",
@@ -1064,6 +1077,14 @@ private struct LocalHostOverviewBanner: View {
                 }
                 Text("进程 \(MetricFormatters.formatCount(snapshot.processSummary.totalProcesses))")
                     .foregroundStyle(.secondary)
+                if let temp = snapshot.thermal.primaryCelsius {
+                    HStack(spacing: 2) {
+                        Image(systemName: "thermometer.medium")
+                            .font(.system(size: 10))
+                        Text(MetricFormatters.formatTemperature(temp))
+                    }
+                    .foregroundStyle(MetricPalette.temperatureColor(temp))
+                }
             }
             .font(AppTypography.microBadge)
             .monospacedDigit()

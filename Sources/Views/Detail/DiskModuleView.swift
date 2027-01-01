@@ -8,6 +8,7 @@ struct DiskModuleView: View {
     let timeRange: ChartTimeRange
     let defaultShowAllMounts: Bool
     let referenceDate: Date
+    let thermal: ThermalMetrics
     let isWideLayout: Bool
 
     @State private var showAllMounts: Bool
@@ -19,6 +20,7 @@ struct DiskModuleView: View {
         timeRange: ChartTimeRange,
         defaultShowAllMounts: Bool,
         referenceDate: Date,
+        thermal: ThermalMetrics = .empty,
         isWideLayout: Bool = false
     ) {
         self.mounts = mounts
@@ -27,8 +29,13 @@ struct DiskModuleView: View {
         self.timeRange = timeRange
         self.defaultShowAllMounts = defaultShowAllMounts
         self.referenceDate = referenceDate
+        self.thermal = thermal
         self.isWideLayout = isWideLayout
         _showAllMounts = State(initialValue: defaultShowAllMounts)
+    }
+
+    private var diskThermalSensors: [ThermalSensorReading] {
+        thermal.sensors.filter { $0.category == .disk }
     }
 
     private var displayedMounts: [DiskMountMetrics] {
@@ -73,11 +80,35 @@ struct DiskModuleView: View {
 
     private var mountsSection: some View {
         let list = displayedMounts
+        let diskSensors = diskThermalSensors
         return VStack(alignment: .leading, spacing: 5) {
-            Text("挂载点（\(list.count)）")
-                .font(AppTypography.subsectionTitle)
-                .foregroundStyle(.primary.opacity(0.8))
-                .monospacedDigit()
+            HStack(alignment: .center, spacing: 6) {
+                Text("挂载点（\(list.count)）")
+                    .font(AppTypography.subsectionTitle)
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .monospacedDigit()
+
+                Spacer(minLength: 4)
+
+                if let maxDiskTemp = diskSensors.map(\.celsius).max() {
+                    let tempColor = MetricPalette.temperatureColor(maxDiskTemp)
+                    let tooltip = diskSensors
+                        .map { "\($0.name) \(formatTemperature($0.celsius, decimals: 1))" }
+                        .joined(separator: " · ")
+                    HStack(spacing: 3) {
+                        Image(systemName: "thermometer.medium")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(formatTemperature(maxDiskTemp))
+                            .font(AppTypography.pillValue)
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(tempColor)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(tempColor.opacity(0.12), in: Capsule())
+                    .help(tooltip)
+                }
+            }
 
             if list.isEmpty {
                 Text("暂无可显示的磁盘挂载点")

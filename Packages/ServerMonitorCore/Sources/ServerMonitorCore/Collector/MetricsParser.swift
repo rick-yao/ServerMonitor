@@ -149,6 +149,20 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
         let coreClockMHz: Double?
     }
 
+    private struct RawThermalRow: Sendable {
+        enum Source: Sendable {
+            case hwmon
+            case thermalZone
+            case darwinTool
+            case darwinBattery
+        }
+        let source: Source
+        let driver: String
+        let label: String
+        let celsius: Double
+        let criticalCelsius: Double?
+    }
+
     private enum FrameSection {
         case none
         case timestamp
@@ -164,6 +178,7 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
         case containers
         case containerStats
         case gpu
+        case thermal
     }
 
     // MARK: - Stateful Delta Storage
@@ -410,6 +425,9 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
         var nvidiaRows: [RawNvidiaRow] = []
         var darwinGpuRows: [RawDarwinGpuRow] = []
 
+        // Thermal telemetry
+        var rawThermalRows: [RawThermalRow] = []
+
         // Single-pass SIMD `memchr` line loop
         var pos = 0
         while pos < totalLen {
@@ -628,6 +646,10 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
                         nvidiaRows: &nvidiaRows,
                         darwinRows: &darwinGpuRows
                     )
+
+                case .thermal:
+                    let rawLine = Self.makeString(base, start: tStart, end: tEnd)
+                    Self.parseThermalLine(rawLine, into: &rawThermalRows)
                 }
             }
 
@@ -813,6 +835,12 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
             gpuSummary = .empty
         }
 
+        // Thermal telemetry resolution (merges hwmon/thermal_zone/Darwin thermal with GPU temps)
+        let thermalMetrics = Self.resolveThermalMetrics(
+            rawRows: rawThermalRows,
+            gpus: gpuSummary
+        )
+
         // Commit timestamp state
         previousRemoteTimestampMs = remoteTimestampMs
         if uptimeSeconds > 0 {
@@ -832,7 +860,8 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
             processSummary: processSummary,
             topProcesses: topProcesses,
             containers: resolvedContainers,
-            gpus: gpuSummary
+            gpus: gpuSummary,
+            thermal: thermalMetrics
         )
 
         let point = snapshot.toTimeSeriesPoint(includeVirtualNetwork: includeVirtualNetwork)
@@ -958,6 +987,7 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
         case 7:
             if equalsASCII(base, bodyStart, bodyLen, "LOADAVG") { return .loadAvg }
             if equalsASCII(base, bodyStart, bodyLen, "MEMINFO") { return .memInfo }
+            if equalsASCII(base, bodyStart, bodyLen, "THERMAL") { return .thermal }
         case 9:
             if equalsASCII(base, bodyStart, bodyLen, "TIMESTAMP") { return .timestamp }
             if equalsASCII(base, bodyStart, bodyLen, "DISKSTATS") { return .diskStats }
@@ -3055,5 +3085,342 @@ public actor LinuxMetricsParser: MetricsFrameParsing {
         let engineMax = engines.map(\.utilizationPercent).max()
         let maxUtil = engineMax ?? rc6Pct.map { clampPercent(100.0 - $0) }
         return (engines: engines, maxUtil: maxUtil, actFreq: actFreq, powerW: powerW)
+    }
+
+    // MARK: - Thermal Telemetry Parsing & Curation
+
+    private nonisolated static func parseThermalLine(_ line: String, into rows: inout [RawThermalRow]) {
+        let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let tag = cols.first, !tag.isEmpty else { return }
+
+        switch tag {
+        case "HWMON":
+            guard cols.count >= 4,
+                  let rawVal = parseOptionalTemperatureValue(cols[3]),
+                  let celsius = normalizeLinuxTemperature(rawVal) else {
+                return
+            }
+            let critRaw = cols.count >= 5 ? parseOptionalTemperatureValue(cols[4]) : nil
+            let critC = critRaw.flatMap { normalizeLinuxTemperature($0) }
+            rows.append(RawThermalRow(
+                source: .hwmon,
+                driver: cols[1],
+                label: cols[2],
+                celsius: celsius,
+                criticalCelsius: critC
+            ))
+
+        case "TZ":
+            guard cols.count >= 3,
+                  let rawVal = parseOptionalTemperatureValue(cols[2]),
+                  let celsius = normalizeLinuxTemperature(rawVal) else {
+                return
+            }
+            rows.append(RawThermalRow(
+                source: .thermalZone,
+                driver: cols[1],
+                label: cols[1],
+                celsius: celsius,
+                criticalCelsius: nil
+            ))
+
+        case "DARWIN":
+            guard cols.count >= 3,
+                  let celsius = parseOptionalTemperatureValue(cols[2]),
+                  celsius >= 1.0 && celsius <= 125.0 else {
+                return
+            }
+            rows.append(RawThermalRow(
+                source: .darwinTool,
+                driver: "darwin",
+                label: cols[1],
+                celsius: celsius,
+                criticalCelsius: nil
+            ))
+
+        case "DARWIN_BAT":
+            guard cols.count >= 2,
+                  let rawVal = parseOptionalTemperatureValue(cols[1]) else {
+                return
+            }
+            // AppleSmartBattery reports centidegrees Celsius (e.g. 3015 = 30.15°C)
+            let celsius = rawVal > 200.0 ? (rawVal / 100.0) : rawVal
+            guard celsius >= 1.0 && celsius <= 95.0 else { return }
+            rows.append(RawThermalRow(
+                source: .darwinBattery,
+                driver: "battery",
+                label: "电池",
+                celsius: celsius,
+                criticalCelsius: nil
+            ))
+
+        default:
+            break
+        }
+    }
+
+    private nonisolated static func parseOptionalTemperatureValue(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // Extract leading signed numeric portion (handles "48.2°C", "48.2 C", "48000", etc.)
+        var cleaned = ""
+        cleaned.reserveCapacity(trimmed.count)
+        var started = false
+        var hasDot = false
+        for ch in trimmed {
+            if !started {
+                if ch == "-" || ch == "+" || ch.isNumber {
+                    started = true
+                    cleaned.append(ch)
+                }
+            } else {
+                if ch.isNumber {
+                    cleaned.append(ch)
+                } else if ch == "." && !hasDot {
+                    hasDot = true
+                    cleaned.append(ch)
+                } else {
+                    break
+                }
+            }
+        }
+        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite else { return nil }
+        return value
+    }
+
+    private nonisolated static func normalizeLinuxTemperature(_ raw: Double) -> Double? {
+        let celsius = abs(raw) > 200.0 ? (raw / 1000.0) : raw
+        guard celsius.isFinite, celsius >= 1.0, celsius <= 125.0 else { return nil }
+        return celsius
+    }
+
+    private nonisolated static func resolveThermalMetrics(
+        rawRows: [RawThermalRow],
+        gpus: GPUSummary
+    ) -> ThermalMetrics {
+        var cpuPackageTemps: [(name: String, celsius: Double, crit: Double?, priority: Int)] = []
+        var cpuCoreTemps: [Double] = []
+        var cpuCoreCrit: Double?
+        var gpuTemps: [(name: String, celsius: Double, crit: Double?)] = []
+        var diskTemps: [(name: String, celsius: Double, crit: Double?)] = []
+        var boardTemps: [(name: String, celsius: Double, crit: Double?)] = []
+        var batteryTemps: [(name: String, celsius: Double, crit: Double?)] = []
+        var otherTemps: [(name: String, celsius: Double, crit: Double?)] = []
+
+        var nvmeSeenCount = 0
+        var driveSeenCount = 0
+        var hasHwmonCpu = false
+        var hasHwmonAcpi = false
+        var hasHwmonGpu = false
+
+        // Pass 1: Process hwmon and Darwin tool readings first (highest fidelity)
+        for row in rawRows where row.source != .thermalZone {
+            let drv = row.driver.lowercased()
+            let lab = row.label.lowercased()
+
+            if row.source == .darwinTool {
+                if lab == "cpu" {
+                    cpuPackageTemps.append(("CPU", row.celsius, nil, 0))
+                    hasHwmonCpu = true
+                } else if lab == "gpu" {
+                    gpuTemps.append(("GPU", row.celsius, nil))
+                    hasHwmonGpu = true
+                } else {
+                    boardTemps.append((row.label.isEmpty ? "系统" : row.label, row.celsius, nil))
+                }
+                continue
+            }
+            if row.source == .darwinBattery {
+                batteryTemps.append(("电池", row.celsius, nil))
+                continue
+            }
+
+            // Linux HWMON classification
+            if drv == "coretemp" || drv == "k10temp" || drv == "zenpower" || drv == "fam15h_power"
+                || drv == "cpu_thermal" || drv == "soc_thermal" || drv == "cputemp" {
+                hasHwmonCpu = true
+                if lab.hasPrefix("package") || lab.hasPrefix("physical id") || lab == "tdie" {
+                    let displayName = row.label.isEmpty ? "CPU 封装" : friendlyCpuLabel(row.label)
+                    cpuPackageTemps.append((displayName, row.celsius, row.criticalCelsius, 0))
+                } else if lab == "tctl" || lab.hasPrefix("tccd") || lab.isEmpty {
+                    let displayName = row.label.isEmpty ? "CPU" : friendlyCpuLabel(row.label)
+                    cpuPackageTemps.append((displayName, row.celsius, row.criticalCelsius, 1))
+                } else if lab.hasPrefix("core") {
+                    cpuCoreTemps.append(row.celsius)
+                    if let c = row.criticalCelsius { cpuCoreCrit = cpuCoreCrit.map { min($0, c) } ?? c }
+                } else {
+                    cpuPackageTemps.append((friendlyCpuLabel(row.label), row.celsius, row.criticalCelsius, 2))
+                }
+            } else if drv == "amdgpu" || drv == "nouveau" || drv == "radeon" || drv == "i915" || drv == "xe" {
+                hasHwmonGpu = true
+                // Prefer edge / primary temp over duplicate mem/junction unless it's the only one
+                if lab.isEmpty || lab == "edge" || lab == "gpu" || lab == "temp1" {
+                    gpuTemps.append(("GPU", row.celsius, row.criticalCelsius))
+                } else if lab == "junction" || lab == "hotspot" {
+                    gpuTemps.append(("GPU 热点", row.celsius, row.criticalCelsius))
+                }
+            } else if drv == "nvme" {
+                // Prefer Composite; skip secondary Sensor 1/2/3 on same controller to keep UI crisp
+                if lab.isEmpty || lab == "composite" {
+                    nvmeSeenCount += 1
+                    let name = nvmeSeenCount == 1 ? "NVMe SSD" : "NVMe \(nvmeSeenCount)"
+                    diskTemps.append((name, row.celsius, row.criticalCelsius))
+                }
+            } else if drv == "drivetemp" {
+                driveSeenCount += 1
+                let name = driveSeenCount == 1 ? "硬盘" : "硬盘 \(driveSeenCount)"
+                diskTemps.append((name, row.celsius, row.criticalCelsius))
+            } else if drv == "acpitz" || drv.hasPrefix("pch_") {
+                hasHwmonAcpi = true
+                let name = drv.hasPrefix("pch_") ? "芯片组 PCH" : "主板 ACPI"
+                boardTemps.append((name, row.celsius, row.criticalCelsius))
+            } else if drv.hasPrefix("bat") || drv.contains("battery") {
+                batteryTemps.append(("电池", row.celsius, row.criticalCelsius))
+            } else if lab.contains("cpu") || lab.contains("peci") || lab.contains("package") || lab.contains("tdie") || lab.contains("tctl") {
+                hasHwmonCpu = true
+                cpuPackageTemps.append((friendlyCpuLabel(row.label), row.celsius, row.criticalCelsius, 2))
+            } else if lab.contains("systin") || lab.contains("motherboard") || lab == "system" || lab == "mb" || lab == "ambient" {
+                boardTemps.append((row.label.isEmpty ? "主板" : row.label, row.celsius, row.criticalCelsius))
+            } else if drv.hasPrefix("iwlwifi") || drv.hasPrefix("mt79") || drv.hasPrefix("r8169") || drv.hasPrefix("ixgbe") {
+                otherTemps.append(("网卡", row.celsius, row.criticalCelsius))
+            } else if drv.hasPrefix("spd") || drv.hasPrefix("jc42") {
+                otherTemps.append(("内存", row.celsius, row.criticalCelsius))
+            } else if !row.label.isEmpty || !row.driver.isEmpty {
+                let name = !row.label.isEmpty ? row.label : row.driver
+                otherTemps.append((name, row.celsius, row.criticalCelsius))
+            }
+        }
+
+        // Pass 2: Fallback / supplement from /sys/class/thermal/thermal_zone*
+        for row in rawRows where row.source == .thermalZone {
+            let t = row.driver.lowercased()
+            if t == "x86_pkg_temp" || t.contains("cpu") || t.contains("soc-thermal") || t.contains("soc_thermal") || t == "tcpu" || t == "b0d4" {
+                if !hasHwmonCpu {
+                    let name = t == "x86_pkg_temp" ? "CPU 封装" : "CPU"
+                    cpuPackageTemps.append((name, row.celsius, nil, 1))
+                }
+            } else if t.contains("gpu") {
+                if !hasHwmonGpu {
+                    gpuTemps.append(("GPU", row.celsius, nil))
+                }
+            } else if t == "acpitz" || t.hasPrefix("pch") || t.contains("board") || t.contains("sys") {
+                if !hasHwmonAcpi && boardTemps.isEmpty {
+                    let name = t.hasPrefix("pch") ? "芯片组 PCH" : "主板 ACPI"
+                    boardTemps.append((name, row.celsius, nil))
+                }
+            } else if t.contains("nvme") || t.contains("ssd") {
+                if diskTemps.isEmpty {
+                    diskTemps.append(("SSD", row.celsius, nil))
+                }
+            } else if t.contains("bat") {
+                if batteryTemps.isEmpty {
+                    batteryTemps.append(("电池", row.celsius, nil))
+                }
+            } else if cpuPackageTemps.isEmpty && boardTemps.isEmpty && otherTemps.count < 2 {
+                otherTemps.append((row.driver, row.celsius, nil))
+            }
+        }
+
+        // Merge GPU temperatures from GPU telemetry (e.g. nvidia-smi, amdgpu/i915 card hwmon)
+        for device in gpus.devices {
+            if let t = device.temperatureCelsius, t >= 1.0 && t <= 125.0 {
+                if gpuTemps.isEmpty {
+                    gpuTemps.append((device.name, t, nil))
+                }
+            }
+        }
+
+        // Resolve headline temperatures
+        cpuPackageTemps.sort { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            return lhs.name < rhs.name
+        }
+
+        let cpuCelsius: Double?
+        if let topCpu = cpuPackageTemps.first {
+            cpuCelsius = topCpu.celsius
+        } else if !cpuCoreTemps.isEmpty {
+            cpuCelsius = cpuCoreTemps.reduce(0, +) / Double(cpuCoreTemps.count)
+        } else {
+            cpuCelsius = nil
+        }
+
+        let gpuCelsius: Double? = gpuTemps.first?.celsius ?? gpus.devices.compactMap(\.temperatureCelsius).max()
+        let systemCelsius: Double? = boardTemps.first?.celsius
+
+        // Build clean deduplicated curated sensor list (capped at 8)
+        var sensors: [ThermalSensorReading] = []
+        var seenNames: Set<String> = []
+
+        func appendSensor(id: String, name: String, category: ThermalSensorCategory, celsius: Double, crit: Double?) {
+            let key = "\(category.rawValue)|\(name.lowercased())"
+            guard seenNames.insert(key).inserted else { return }
+            sensors.append(ThermalSensorReading(
+                id: id,
+                name: name,
+                category: category,
+                celsius: celsius,
+                criticalCelsius: crit
+            ))
+        }
+
+        if !cpuPackageTemps.isEmpty {
+            for (idx, item) in cpuPackageTemps.prefix(2).enumerated() {
+                appendSensor(id: "cpu-\(idx)", name: item.name, category: .cpu, celsius: item.celsius, crit: item.crit)
+            }
+        } else if let avgCore = cpuCelsius {
+            appendSensor(id: "cpu-cores", name: "CPU 核心", category: .cpu, celsius: avgCore, crit: cpuCoreCrit)
+        }
+
+        for (idx, item) in gpuTemps.prefix(2).enumerated() {
+            appendSensor(id: "gpu-\(idx)", name: item.name, category: .gpu, celsius: item.celsius, crit: item.crit)
+        }
+
+        for (idx, item) in boardTemps.prefix(2).enumerated() {
+            appendSensor(id: "board-\(idx)", name: item.name, category: .motherboard, celsius: item.celsius, crit: item.crit)
+        }
+
+        for (idx, item) in diskTemps.prefix(3).enumerated() {
+            appendSensor(id: "disk-\(idx)", name: item.name, category: .disk, celsius: item.celsius, crit: item.crit)
+        }
+
+        for (idx, item) in batteryTemps.prefix(1).enumerated() {
+            appendSensor(id: "bat-\(idx)", name: item.name, category: .battery, celsius: item.celsius, crit: item.crit)
+        }
+
+        for (idx, item) in otherTemps.prefix(2).enumerated() where sensors.count < 8 {
+            appendSensor(id: "other-\(idx)", name: item.name, category: .other, celsius: item.celsius, crit: item.crit)
+        }
+
+        sensors.sort { lhs, rhs in
+            if lhs.category.sortPriority != rhs.category.sortPriority {
+                return lhs.category.sortPriority < rhs.category.sortPriority
+            }
+            return lhs.id < rhs.id
+        }
+
+        return ThermalMetrics(
+            cpuCelsius: cpuCelsius,
+            gpuCelsius: gpuCelsius,
+            systemCelsius: systemCelsius,
+            sensors: Array(sensors.prefix(8))
+        )
+    }
+
+    private nonisolated static func friendlyCpuLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower == "package id 0" || lower == "physical id 0" {
+            return "CPU 封装"
+        }
+        if lower.hasPrefix("package id ") {
+            let suffix = trimmed.dropFirst("package id ".count)
+            return "CPU \(suffix) 封装"
+        }
+        if lower == "tdie" { return "CPU Tdie" }
+        if lower == "tctl" { return "CPU Tctl" }
+        return trimmed
     }
 }

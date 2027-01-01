@@ -27,6 +27,7 @@ final class ServerOverviewDashboardView: UIView {
     private let cpuModelRow = KeyValueRowView(key: "处理器")
     private let uptimeRow = KeyValueRowView(key: "运行时长", monospacedValue: true)
     private let latencyRow = KeyValueRowView(key: "SSH 延迟", monospacedValue: true)
+    private let systemTempRow = KeyValueRowView(key: "系统温度", monospacedValue: true)
     private let ipRow = KeyValueRowView(key: "内网 IP", monospacedValue: true)
     private var lastStaticInfo: StaticSystemInfo?
     private var lastHostAddress: String = ""
@@ -39,6 +40,7 @@ final class ServerOverviewDashboardView: UIView {
     private let cpuSubLabel = UILabel()
     private let cpuChart = LiveAreaChartView()
     private let cpuBreakdownRow = KeyValueRowView(key: "负载 (1/5/15m)", monospacedValue: true)
+    private let cpuTempRow = KeyValueRowView(key: "CPU 温度", monospacedValue: true)
     private let coresToggleButton = UIButton(type: .system)
     private let coresGridStack = UIStackView()
     private var isPerCoreExpanded = false
@@ -71,9 +73,15 @@ final class ServerOverviewDashboardView: UIView {
     // Disk Card
     private let diskCard = MetricCardView(title: "磁盘与 I/O", systemImage: "internaldrive", accentColor: Theme.disk)
     private let diskIORow = KeyValueRowView(key: "实时吞吐 (读 / 写)", monospacedValue: true)
+    private let diskTempRow = KeyValueRowView(key: "硬盘温度", monospacedValue: true)
     private let mountsStack = UIStackView()
     private let emptyMountsLabel = UILabel()
     private var mountBarPool: [MetricProgressBarView] = []
+
+    // Thermal Card
+    private let thermalCard = MetricCardView(title: "温度传感器", systemImage: "thermometer.medium", accentColor: Theme.thermal)
+    private let thermalStack = UIStackView()
+    private var thermalBarPool: [MetricProgressBarView] = []
 
     // GPU Card
     private let gpuCard = MetricCardView(title: "GPU", systemImage: "gpu", accentColor: Theme.gpu)
@@ -107,11 +115,13 @@ final class ServerOverviewDashboardView: UIView {
         setupMemoryCard()
         setupNetworkCard()
         setupDiskCard()
+        setupThermalCard()
         setupGPUCard()
 
-        [bannerCard, systemCard, cpuCard, memCard, netCard, diskCard, gpuCard].forEach {
+        [bannerCard, systemCard, cpuCard, memCard, netCard, diskCard, thermalCard, gpuCard].forEach {
             stack.addArrangedSubview($0)
         }
+        thermalCard.isHidden = true
         gpuCard.isHidden = true
     }
 
@@ -159,7 +169,8 @@ final class ServerOverviewDashboardView: UIView {
     }
 
     private func setupSystemCard() {
-        [hostRow, osRow, kernelRow, cpuModelRow, uptimeRow, latencyRow, ipRow].forEach {
+        systemTempRow.isHidden = true
+        [hostRow, osRow, kernelRow, cpuModelRow, uptimeRow, latencyRow, systemTempRow, ipRow].forEach {
             systemCard.contentStack.addArrangedSubview($0)
         }
     }
@@ -202,9 +213,12 @@ final class ServerOverviewDashboardView: UIView {
         coresGridStack.spacing = 6
         coresGridStack.isHidden = true
 
+        cpuTempRow.isHidden = true
+
         cpuCard.contentStack.addArrangedSubview(topRow)
         cpuCard.contentStack.addArrangedSubview(cpuChart)
         cpuCard.contentStack.addArrangedSubview(cpuBreakdownRow)
+        cpuCard.contentStack.addArrangedSubview(cpuTempRow)
         cpuCard.contentStack.addArrangedSubview(coresToggleButton)
         cpuCard.contentStack.addArrangedSubview(coresGridStack)
     }
@@ -257,8 +271,16 @@ final class ServerOverviewDashboardView: UIView {
         emptyMountsLabel.isHidden = true
         mountsStack.addArrangedSubview(emptyMountsLabel)
 
+        diskTempRow.isHidden = true
         diskCard.contentStack.addArrangedSubview(diskIORow)
+        diskCard.contentStack.addArrangedSubview(diskTempRow)
         diskCard.contentStack.addArrangedSubview(mountsStack)
+    }
+
+    private func setupThermalCard() {
+        thermalStack.axis = .vertical
+        thermalStack.spacing = 10
+        thermalCard.contentStack.addArrangedSubview(thermalStack)
     }
 
     private func setupGPUCard() {
@@ -358,8 +380,32 @@ final class ServerOverviewDashboardView: UIView {
             cpuChart.clear(maxY: 100, maxLabel: "100%", midLabel: "50%")
             memChart.clear(maxY: 100, maxLabel: "100%", midLabel: "50%")
             netChart.clear(maxY: 1024, maxLabel: "--", midLabel: "--")
+            if !systemTempRow.isHidden { systemTempRow.isHidden = true }
+            if !cpuTempRow.isHidden { cpuTempRow.isHidden = true }
+            if !diskTempRow.isHidden { diskTempRow.isHidden = true }
+            if !thermalCard.isHidden { thermalCard.isHidden = true }
             if !gpuCard.isHidden { gpuCard.isHidden = true }
             return
+        }
+
+        // 2.5 System Temperature Row (System / SoC / Battery / fallback)
+        let thermal = snapshot.thermal
+        var sysTempParts: [String] = []
+        if let sysT = thermal.systemCelsius {
+            sysTempParts.append("主板 \(MetricFormatters.formatTemperature(sysT))")
+        }
+        if let batSensor = thermal.sensors.first(where: { $0.category == .battery }) {
+            sysTempParts.append("电池 \(MetricFormatters.formatTemperature(batSensor.celsius))")
+        }
+        if sysTempParts.isEmpty, let primaryTemp = thermal.primaryCelsius {
+            sysTempParts.append("\(thermal.primaryLabel) \(MetricFormatters.formatTemperature(primaryTemp))")
+        }
+        if !sysTempParts.isEmpty {
+            if systemTempRow.isHidden { systemTempRow.isHidden = false }
+            let peak = thermal.systemCelsius ?? thermal.primaryCelsius ?? 0
+            systemTempRow.setValue(sysTempParts.joined(separator: " · "), color: Theme.colorForTemperature(peak))
+        } else if !systemTempRow.isHidden {
+            systemTempRow.isHidden = true
         }
 
         // 3. CPU
@@ -373,6 +419,16 @@ final class ServerOverviewDashboardView: UIView {
         if cpuSubLabel.text != subText { cpuSubLabel.text = subText }
         cpuCard.setTrailingText(staticInfo?.coreSummary)
         cpuBreakdownRow.setValue(MetricFormatters.formatLoadAverage(cpu.load1, cpu.load5, cpu.load15))
+
+        if let cpuTemp = thermal.cpuCelsius {
+            if cpuTempRow.isHidden { cpuTempRow.isHidden = false }
+            cpuTempRow.setValue(
+                MetricFormatters.formatTemperature(cpuTemp, decimals: 1),
+                color: Theme.colorForTemperature(cpuTemp)
+            )
+        } else if !cpuTempRow.isHidden {
+            cpuTempRow.isHidden = true
+        }
 
         cpuChart.updateSingle(
             points: historyPoints,
@@ -484,7 +540,36 @@ final class ServerOverviewDashboardView: UIView {
         )
         let visibleMounts = snapshot.filteredDiskMounts(showAll: showAllDiskMounts)
         diskCard.setTrailingText("\(visibleMounts.count) 挂载点")
+
+        let diskSensors = thermal.sensors.filter { $0.category == .disk }
+        if !diskSensors.isEmpty {
+            if diskTempRow.isHidden { diskTempRow.isHidden = false }
+            let maxDiskTemp = diskSensors.map(\.celsius).max() ?? 0
+            let diskTempText = diskSensors.count == 1
+                ? MetricFormatters.formatTemperature(diskSensors[0].celsius, decimals: 1)
+                : diskSensors.map { "\($0.name) \(MetricFormatters.formatTemperature($0.celsius))" }.joined(separator: " · ")
+            diskTempRow.setValue(diskTempText, color: Theme.colorForTemperature(maxDiskTemp))
+        } else if !diskTempRow.isHidden {
+            diskTempRow.isHidden = true
+        }
+
         updateDiskMountsInPlace(visibleMounts)
+
+        // 6.5 Thermal Sensors
+        if thermal.hasTemperature {
+            if thermalCard.isHidden { thermalCard.isHidden = false }
+            if let maxTemp = thermal.maxCelsius {
+                thermalCard.setTrailingText(
+                    "最高 \(MetricFormatters.formatTemperature(maxTemp))",
+                    color: Theme.colorForTemperature(maxTemp)
+                )
+            } else {
+                thermalCard.setTrailingText(nil)
+            }
+            updateThermalSensorsInPlace(thermal)
+        } else if !thermalCard.isHidden {
+            thermalCard.isHidden = true
+        }
 
         // 7. GPU
         if snapshot.gpus.hasGPU {
@@ -586,6 +671,55 @@ final class ServerOverviewDashboardView: UIView {
                     detail: detail,
                     percent: mount.usedPercent,
                     tintColor: Theme.colorForUsagePercent(mount.usedPercent, baseColor: Theme.disk)
+                )
+            } else if !bar.isHidden {
+                bar.isHidden = true
+            }
+        }
+    }
+
+    private func updateThermalSensorsInPlace(_ thermal: ThermalMetrics) {
+        let sensors: [ThermalSensorReading]
+        if !thermal.sensors.isEmpty {
+            sensors = thermal.sensors
+        } else {
+            var fallback: [ThermalSensorReading] = []
+            if let cpuT = thermal.cpuCelsius {
+                fallback.append(ThermalSensorReading(id: "cpu", name: "CPU", category: .cpu, celsius: cpuT))
+            }
+            if let gpuT = thermal.gpuCelsius {
+                fallback.append(ThermalSensorReading(id: "gpu", name: "GPU", category: .gpu, celsius: gpuT))
+            }
+            if let sysT = thermal.systemCelsius {
+                fallback.append(ThermalSensorReading(id: "sys", name: "系统", category: .motherboard, celsius: sysT))
+            }
+            sensors = fallback
+        }
+
+        let count = sensors.count
+        while thermalBarPool.count < count {
+            let bar = MetricProgressBarView(barHeight: 6)
+            thermalStack.addArrangedSubview(bar)
+            thermalBarPool.append(bar)
+        }
+        for i in 0..<thermalBarPool.count {
+            let bar = thermalBarPool[i]
+            if i < count {
+                let sensor = sensors[i]
+                if bar.isHidden { bar.isHidden = false }
+                let scaleMax = max(100.0, sensor.criticalCelsius ?? 100.0)
+                let pct = min(100.0, max(0.0, (sensor.celsius / scaleMax) * 100.0))
+                let detail: String
+                if let crit = sensor.criticalCelsius, crit > 0 {
+                    detail = "\(MetricFormatters.formatTemperature(sensor.celsius, decimals: 1)) / \(MetricFormatters.formatTemperature(crit))"
+                } else {
+                    detail = MetricFormatters.formatTemperature(sensor.celsius, decimals: 1)
+                }
+                bar.configure(
+                    title: sensor.name,
+                    detail: detail,
+                    percent: pct,
+                    tintColor: Theme.colorForTemperature(sensor.celsius)
                 )
             } else if !bar.isHidden {
                 bar.isHidden = true

@@ -229,6 +229,13 @@ public enum MetricFormatters {
     public static func formatLoadAverage(_ load1: Double, _ load5: Double, _ load15: Double) -> String {
         "\(formatFixed(load1, decimals: 2)) / \(formatFixed(load5, decimals: 2)) / \(formatFixed(load15, decimals: 2))"
     }
+
+    /// Formats a hardware temperature in degrees Celsius (e.g. `48°C` or `48.5°C`), or `--` when unavailable.
+    @inline(__always)
+    public static func formatTemperature(_ celsius: Double?, decimals: Int = 0) -> String {
+        guard let celsius, celsius.isFinite else { return "--" }
+        return "\(formatFixed(celsius, decimals: max(0, decimals)))°C"
+    }
 }
 
 // MARK: - Top-Level Convenience Functions
@@ -266,4 +273,9 @@ public func formatLatency(_ ms: Double?) -> String {
 @inline(__always)
 public func formatCount(_ count: Int) -> String {
     MetricFormatters.formatCount(count)
+}
+
+@inline(__always)
+public func formatTemperature(_ celsius: Double?, decimals: Int = 0) -> String {
+    MetricFormatters.formatTemperature(celsius, decimals: decimals)
 }

@@ -146,6 +146,20 @@ struct BasicInfoHeaderView: View {
                         text: uptimeText,
                         copyValue: uptimeText == "--" ? nil : uptimeText
                     )
+                    if let thermal = snapshot?.thermal, let primaryTemp = thermal.primaryCelsius {
+                        let tempSummary = thermal.sensors.isEmpty
+                            ? "\(thermal.primaryLabel) \(formatTemperature(primaryTemp, decimals: 1))"
+                            : thermal.sensors.map { "\($0.name) \(formatTemperature($0.celsius, decimals: 1))" }.joined(separator: " · ")
+                        inlineMeta(
+                            id: "thermal",
+                            icon: "thermometer.medium",
+                            label: "温度",
+                            text: formatTemperature(primaryTemp),
+                            copyValue: tempSummary,
+                            tooltip: "点击复制温度明细：\(tempSummary)",
+                            valueColor: MetricPalette.temperatureColor(primaryTemp)
+                        )
+                    }
                     inlineMeta(
                         id: "updated",
                         icon: "arrow.triangle.2.circlepath",
@@ -378,13 +392,14 @@ struct BasicInfoHeaderView: View {
         label: String? = nil,
         text: String,
         copyValue: String? = nil,
-        tooltip: String? = nil
+        tooltip: String? = nil,
+        valueColor: Color? = nil
     ) -> some View {
         copyableChip(id: id, copyValue: copyValue, tooltip: tooltip) { isCopied in
             HStack(spacing: 4.5) {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : icon)
                     .font(.system(size: 12))
-                    .foregroundStyle(isCopied ? Color.green : Color.secondary.opacity(0.7))
+                    .foregroundStyle(isCopied ? Color.green : (valueColor ?? Color.secondary.opacity(0.7)))
                     .frame(width: 14, alignment: .center)
                 if let label {
                     Text(label)
@@ -393,7 +408,7 @@ struct BasicInfoHeaderView: View {
                 }
                 Text(text)
                     .font(AppTypography.codeMeta)
-                    .foregroundStyle(Color.primary.opacity(0.92))
+                    .foregroundStyle(valueColor ?? Color.primary.opacity(0.92))
                     .monospacedDigit()
                     .lineLimit(1)
                     .truncationMode(.middle)

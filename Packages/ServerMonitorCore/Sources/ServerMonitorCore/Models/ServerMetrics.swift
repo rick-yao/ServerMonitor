@@ -782,6 +782,109 @@ public struct GPUSummary: Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - Thermal / Temperature Monitoring Models
+
+/// Semantic category of a hardware thermal sensor.
+public enum ThermalSensorCategory: String, Codable, Hashable, Sendable {
+    case cpu
+    case gpu
+    case disk
+    case motherboard
+    case battery
+    case other
+
+    public var displayName: String {
+        switch self {
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .disk: return "硬盘"
+        case .motherboard: return "主板 / 系统"
+        case .battery: return "电池"
+        case .other: return "传感器"
+        }
+    }
+
+    public var sortPriority: Int {
+        switch self {
+        case .cpu: return 0
+        case .gpu: return 1
+        case .motherboard: return 2
+        case .disk: return 3
+        case .battery: return 4
+        case .other: return 5
+        }
+    }
+}
+
+/// Single curated hardware temperature sensor reading in degrees Celsius.
+public struct ThermalSensorReading: Identifiable, Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var category: ThermalSensorCategory
+    public var celsius: Double
+    public var criticalCelsius: Double?
+
+    public init(
+        id: String,
+        name: String,
+        category: ThermalSensorCategory,
+        celsius: Double,
+        criticalCelsius: Double? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.celsius = celsius
+        self.criticalCelsius = criticalCelsius
+    }
+}
+
+/// Host-level hardware temperature summary (empty when the host exposes no thermal sensors, e.g. cloud VMs).
+public struct ThermalMetrics: Codable, Hashable, Sendable {
+    public var cpuCelsius: Double?
+    public var gpuCelsius: Double?
+    public var systemCelsius: Double?
+    public var sensors: [ThermalSensorReading]
+
+    public init(
+        cpuCelsius: Double? = nil,
+        gpuCelsius: Double? = nil,
+        systemCelsius: Double? = nil,
+        sensors: [ThermalSensorReading] = []
+    ) {
+        self.cpuCelsius = cpuCelsius
+        self.gpuCelsius = gpuCelsius
+        self.systemCelsius = systemCelsius
+        self.sensors = sensors
+    }
+
+    public static let empty = ThermalMetrics()
+
+    /// Whether at least one valid hardware temperature reading is available.
+    public var hasTemperature: Bool {
+        primaryCelsius != nil || !sensors.isEmpty
+    }
+
+    /// Headline temperature for compact displays (prefers CPU > System > GPU > hottest sensor).
+    public var primaryCelsius: Double? {
+        cpuCelsius ?? systemCelsius ?? gpuCelsius ?? sensors.map(\.celsius).max()
+    }
+
+    /// Concise label matching `primaryCelsius`.
+    public var primaryLabel: String {
+        if cpuCelsius != nil { return "CPU" }
+        if systemCelsius != nil { return "系统" }
+        if gpuCelsius != nil { return "GPU" }
+        return sensors.max(by: { $0.celsius < $1.celsius })?.name ?? "温度"
+    }
+
+    /// Highest temperature across all available readings.
+    public var maxCelsius: Double? {
+        let candidates = [cpuCelsius, gpuCelsius, systemCelsius].compactMap { $0 } + sensors.map(\.celsius)
+        return candidates.max()
+    }
+}
+
 // MARK: - Metric Snapshot & Compact Time-Series Point
 
 /// Complete point-in-time metric snapshot for one server.
@@ -798,6 +901,7 @@ public struct MetricSnapshot: Codable, Hashable, Sendable {
     public var topProcesses: [ProcessEntry]
     public var containers: ContainerSummary
     public var gpus: GPUSummary
+    public var thermal: ThermalMetrics
 
     public init(
         timestamp: Date = Date(),
@@ -811,7 +915,8 @@ public struct MetricSnapshot: Codable, Hashable, Sendable {
         processSummary: ProcessThreadSummary,
         topProcesses: [ProcessEntry],
         containers: ContainerSummary = .unavailable,
-        gpus: GPUSummary = .empty
+        gpus: GPUSummary = .empty,
+        thermal: ThermalMetrics = .empty
     ) {
         self.timestamp = timestamp
         self.uptimeSeconds = uptimeSeconds
@@ -825,6 +930,7 @@ public struct MetricSnapshot: Codable, Hashable, Sendable {
         self.topProcesses = topProcesses
         self.containers = containers
         self.gpus = gpus
+        self.thermal = thermal
     }
 
     public func filteredDiskMounts(showAll: Bool) -> [DiskMountMetrics] {
@@ -849,12 +955,13 @@ public struct MetricSnapshot: Codable, Hashable, Sendable {
             netTxBytesPerSec: network.totalTxBytesPerSec(includeVirtual: includeVirtualNetwork),
             diskReadBytesPerSec: diskIO.readBytesPerSec,
             diskWriteBytesPerSec: diskIO.writeBytesPerSec,
-            gpuUtilPercent: gpus.maxUtilizationPercent
+            gpuUtilPercent: gpus.maxUtilizationPercent,
+            cpuTempCelsius: thermal.primaryCelsius
         )
     }
 }
 
-/// Compact scalar-only sample stored in the 15-minute in-memory `RingBuffer` (~120 bytes).
+/// Compact scalar-only sample stored in the 15-minute in-memory `RingBuffer` (~128 bytes).
 public struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
     public var id: Date { timestamp }
     public let timestamp: Date
@@ -871,6 +978,7 @@ public struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
     public let diskReadBytesPerSec: Double
     public let diskWriteBytesPerSec: Double
     public let gpuUtilPercent: Double?
+    public let cpuTempCelsius: Double?
 
     public init(
         timestamp: Date,
@@ -886,7 +994,8 @@ public struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
         netTxBytesPerSec: Double,
         diskReadBytesPerSec: Double,
         diskWriteBytesPerSec: Double,
-        gpuUtilPercent: Double? = nil
+        gpuUtilPercent: Double? = nil,
+        cpuTempCelsius: Double? = nil
     ) {
         self.timestamp = timestamp
         self.cpuTotal = cpuTotal
@@ -902,6 +1011,7 @@ public struct TimeSeriesPoint: Identifiable, Codable, Hashable, Sendable {
         self.diskReadBytesPerSec = diskReadBytesPerSec
         self.diskWriteBytesPerSec = diskWriteBytesPerSec
         self.gpuUtilPercent = gpuUtilPercent
+        self.cpuTempCelsius = cpuTempCelsius
     }
 }
 

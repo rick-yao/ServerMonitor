@@ -1,5 +1,18 @@
 # 更新日志 (Changelog)
 
+## v1.5.3 (2027-01-01)
+
+### 核心采集引擎（macOS & iOS 共用）
+- **新增系统温度采集与智能解析**：新增 `ThermalMetrics` / `ThermalSensorReading` 模型与 `formatTemperature` 格式化工具；远程 Linux 免 `sudo` 采集 `/sys/class/hwmon` 与 `/sys/class/thermal/thermal_zone*` 并自动过滤无效读数、去重多核与合并 GPU 温度，无传感器的云服务器自动跳过零开销；远程 macOS 支持 `smctemp` / `osx-cpu-temp` 及电池温度；本机 Mac 通过 Apple Silicon `IOHIDEventSystemClient`（Intel Mac 自动回退 `AppleSMC`）原生直采 CPU / GPU / SoC / SSD 闪存 / 电池温度。
+
+### macOS
+- **多视图接入系统温度展示**：详情页新增等高网格布局的「系统温度」传感器模块，同时在详情页顶部信息条、CPU 模块（含趋势图悬停卡片）、磁盘模块（硬盘温度）、GPU 模块（含本机 Apple Silicon GPU 温度）、概览卡片墙与菜单栏弹出框中融入对应温度信息。
+
+### iOS
+- **列表与详情页温度展示**：服务器列表行新增着色温度显示；详情页在「系统信息」「CPU」「磁盘与 I/O」卡片中展示对应温度，并新增零视图抖动的「温度传感器」卡片（无传感器主机自动隐藏）。
+
+---
+
 ## v1.5.2 (2026-12-31)
 
 ### 核心采集引擎（macOS & iOS 共用）

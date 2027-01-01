@@ -15,14 +15,17 @@ final class ServerCompactCell: UITableViewCell {
     private let nameLabel = UILabel()
     private let statusBadgeLabel = UILabel()
     private let subtitleLabel = UILabel()
+    private let tempValueLabel = UILabel()
     private let cpuValueLabel = UILabel()
     private let memValueLabel = UILabel()
     private let netValueLabel = UILabel()
 
     private var showsMetrics = false
+    private var showsTemperature = false
     private var lastName = ""
     private var lastStatus = ""
     private var lastSubtitle = ""
+    private var lastTemp = ""
     private var lastCpu = ""
     private var lastMem = ""
     private var lastNet = ""
@@ -56,6 +59,11 @@ final class ServerCompactCell: UITableViewCell {
         subtitleLabel.textColor = .secondaryLabel
         subtitleLabel.lineBreakMode = .byTruncatingMiddle
 
+        tempValueLabel.font = Theme.monoFont(size: 11.5, weight: .semibold)
+        tempValueLabel.textColor = .secondaryLabel
+        tempValueLabel.textAlignment = .right
+        tempValueLabel.isHidden = true
+
         cpuValueLabel.font = Theme.monoFont(size: 12, weight: .semibold)
         memValueLabel.font = Theme.monoFont(size: 12, weight: .semibold)
 
@@ -67,6 +75,7 @@ final class ServerCompactCell: UITableViewCell {
         contentView.addSubview(nameLabel)
         contentView.addSubview(statusBadgeLabel)
         contentView.addSubview(subtitleLabel)
+        contentView.addSubview(tempValueLabel)
         contentView.addSubview(cpuValueLabel)
         contentView.addSubview(memValueLabel)
         contentView.addSubview(netValueLabel)
@@ -96,8 +105,14 @@ final class ServerCompactCell: UITableViewCell {
         let nameX = leftPad + 16
         nameLabel.frame = CGRect(x: nameX, y: 10, width: max(0, w - rightPad - badgeW - 8 - nameX), height: 19)
 
-        // Row 2 (y: 32..48): [subtitle / user@host]
-        subtitleLabel.frame = CGRect(x: leftPad, y: 32, width: usableW, height: 16)
+        // Row 2 (y: 32..48): [subtitle / user@host] [optional temp]
+        if showsTemperature {
+            let tempW: CGFloat = 46
+            tempValueLabel.frame = CGRect(x: w - rightPad - tempW, y: 32, width: tempW, height: 16)
+            subtitleLabel.frame = CGRect(x: leftPad, y: 32, width: max(0, usableW - tempW - 6), height: 16)
+        } else {
+            subtitleLabel.frame = CGRect(x: leftPad, y: 32, width: usableW, height: 16)
+        }
 
         // Row 3 (y: 52..68): [CPU] [MEM] [↓ ↑ net]
         let cpuW: CGFloat = 64
@@ -158,6 +173,28 @@ final class ServerCompactCell: UITableViewCell {
             }
             subtitleLabel.textColor = .secondaryLabel
 
+            if let primaryTemp = snapshot.thermal.primaryCelsius {
+                let tempText = MetricFormatters.formatTemperature(primaryTemp)
+                let wasShowingTemp = showsTemperature
+                showsTemperature = true
+                if tempValueLabel.isHidden { tempValueLabel.isHidden = false }
+                if lastTemp != tempText {
+                    lastTemp = tempText
+                    tempValueLabel.text = tempText
+                }
+                tempValueLabel.textColor = Theme.colorForTemperature(primaryTemp)
+                if !wasShowingTemp && contentView.bounds.width > 60 {
+                    layoutContent(width: contentView.bounds.width)
+                }
+            } else if showsTemperature {
+                showsTemperature = false
+                tempValueLabel.isHidden = true
+                lastTemp = ""
+                if contentView.bounds.width > 60 {
+                    layoutContent(width: contentView.bounds.width)
+                }
+            }
+
             let cpuText = "CPU \(MetricFormatters.formatPercent(snapshot.cpu.totalPercent, decimals: 0))"
             if lastCpu != cpuText {
                 lastCpu = cpuText
@@ -210,6 +247,14 @@ final class ServerCompactCell: UITableViewCell {
                 cpuValueLabel.isHidden = true
                 memValueLabel.isHidden = true
                 netValueLabel.isHidden = true
+            }
+            if showsTemperature {
+                showsTemperature = false
+                tempValueLabel.isHidden = true
+                lastTemp = ""
+                if contentView.bounds.width > 60 {
+                    layoutContent(width: contentView.bounds.width)
+                }
             }
         }
 

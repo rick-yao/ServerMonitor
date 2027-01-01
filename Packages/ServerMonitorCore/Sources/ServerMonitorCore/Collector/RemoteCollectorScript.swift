@@ -30,6 +30,7 @@ public enum CollectorFrameMarkers {
     public static let containers = "---CONTAINERS---"
     public static let containerStats = "---CONTAINER_STATS---"
     public static let gpu = "---GPU---"
+    public static let thermal = "---THERMAL---"
 }
 
 /// Generates a POSIX `sh` streaming collector script supporting both remote Linux (`/proc`, `/sys/class/drm`)
@@ -361,6 +362,12 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
           DARWIN_PAGESIZE=$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)
           DARWIN_BOOT_SEC=$(sysctl -n kern.boottime 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="sec"){gsub(/[^0-9]/,"",$(i+2)); print $(i+2); exit}}')
           [ -n "$DARWIN_BOOT_SEC" ] || DARWIN_BOOT_SEC=0
+          DARWIN_THERM_TOOL=""
+          if command -v smctemp >/dev/null 2>&1; then
+            DARWIN_THERM_TOOL="smctemp"
+          elif command -v osx-cpu-temp >/dev/null 2>&1; then
+            DARWIN_THERM_TOOL="osx-cpu-temp"
+          fi
 
           printf '%s\\n' '\(staticBeginMarker)'
           printf '%s\\n' '\(CollectorFrameMarkers.hostname)'
@@ -656,6 +663,23 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
               END { flush_gpu() }
             ' || true
 
+            DARWIN_BAT_TEMP=$(ioreg -r -c AppleSmartBattery -d 1 2>/dev/null | awk '/"Temperature" = [0-9]+/{print $NF; exit}')
+            if [ -n "$DARWIN_THERM_TOOL" ] || [ -n "$DARWIN_BAT_TEMP" ]; then
+              printf '%s\\n' '\(CollectorFrameMarkers.thermal)'
+              if [ "$DARWIN_THERM_TOOL" = "smctemp" ]; then
+                D_CTEMP=$(smctemp -c 2>/dev/null | head -n 1)
+                [ -n "$D_CTEMP" ] && printf 'DARWIN%sCPU%s%s\\n' "$TAB" "$TAB" "$D_CTEMP"
+                D_GTEMP=$(smctemp -g 2>/dev/null | head -n 1)
+                [ -n "$D_GTEMP" ] && printf 'DARWIN%sGPU%s%s\\n' "$TAB" "$TAB" "$D_GTEMP"
+              elif [ "$DARWIN_THERM_TOOL" = "osx-cpu-temp" ]; then
+                D_CTEMP=$(osx-cpu-temp 2>/dev/null | head -n 1)
+                [ -n "$D_CTEMP" ] && printf 'DARWIN%sCPU%s%s\\n' "$TAB" "$TAB" "$D_CTEMP"
+              fi
+              if [ -n "$DARWIN_BAT_TEMP" ]; then
+                printf 'DARWIN_BAT%s%s\\n' "$TAB" "$DARWIN_BAT_TEMP"
+              fi
+            fi
+
             printf '%s\\n' '\(frameEndMarker)' || sm_cleanup
           done
           sm_cleanup
@@ -751,6 +775,14 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
         if [ -n "$IGT_SLOT" ]; then
           sm_start_igt
         fi
+
+        HAS_THERMAL=0
+        for _t in /sys/class/hwmon/hwmon*/temp*_input /sys/class/thermal/thermal_zone*/temp; do
+          if [ -r "$_t" ]; then
+            HAS_THERMAL=1
+            break
+          fi
+        done
 
         printf '%s\\n' '\(staticBeginMarker)'
         printf '%s\\n' '\(CollectorFrameMarkers.hostname)'
@@ -998,6 +1030,30 @@ public struct RemoteCollectorScriptProvider: RemoteCollectorScriptProviding {
                 }
               ' || true
             fi
+          fi
+
+          if [ "$HAS_THERMAL" = "1" ]; then
+            printf '%s\\n' '\(CollectorFrameMarkers.thermal)'
+            for h in /sys/class/hwmon/hwmon*; do
+              [ -d "$h" ] || continue
+              hname=$(cat "$h/name" 2>/dev/null | tr '\\r\\n\\t' '   ')
+              for ti in "$h"/temp*_input; do
+                [ -r "$ti" ] || continue
+                tval=$(cat "$ti" 2>/dev/null)
+                [ -n "$tval" ] || continue
+                tbase=${ti%_input}
+                tlab=$(cat "${tbase}_label" 2>/dev/null | tr '\\r\\n\\t' '   ')
+                tcrit=$(cat "${tbase}_crit" 2>/dev/null)
+                printf 'HWMON%s%s%s%s%s%s%s%s\\n' "$TAB" "$hname" "$TAB" "$tlab" "$TAB" "$tval" "$TAB" "$tcrit"
+              done
+            done
+            for tz in /sys/class/thermal/thermal_zone*; do
+              [ -r "$tz/temp" ] || continue
+              tztype=$(cat "$tz/type" 2>/dev/null | tr '\\r\\n\\t' '   ')
+              tzval=$(cat "$tz/temp" 2>/dev/null)
+              [ -n "$tzval" ] || continue
+              printf 'TZ%s%s%s%s\\n' "$TAB" "$tztype" "$TAB" "$tzval"
+            done
           fi
 
           printf '%s\\n' '\(frameEndMarker)' || sm_cleanup

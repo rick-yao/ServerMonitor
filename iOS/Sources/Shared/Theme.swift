@@ -19,6 +19,7 @@ enum Theme {
     static let networkTx = UIColor.systemOrange
     static let disk = UIColor.systemTeal
     static let gpu = UIColor.systemGreen
+    static let thermal = UIColor.systemOrange
 
     // MARK: - Status Colors
     static let online = UIColor.systemGreen
@@ -46,6 +47,12 @@ enum Theme {
         if percent >= 90 { return danger }
         if percent >= 75 { return warning }
         return baseColor
+    }
+
+    static func colorForTemperature(_ celsius: Double) -> UIColor {
+        if celsius >= 80 { return danger }
+        if celsius >= 65 { return warning }
+        return UIColor.systemTeal
     }
 
     static func colorForConnectionState(_ state: ServerConnectionState) -> UIColor {

@@ -35,6 +35,10 @@ struct ServerMonitorCoreTests {
         #expect(MetricFormatters.formatPercent(120, clampTo100: true) == "100.0%")
         #expect(formatUptime(90060) == "1 天 1 小时 1 分")
         #expect(MetricFormatters.formatLoadAverage(0.42, 0.38, 0.31) == "0.42 / 0.38 / 0.31")
+        #expect(formatTemperature(48.6) == "49°C")
+        #expect(formatTemperature(48.6, decimals: 1) == "48.6°C")
+        #expect(formatTemperature(nil) == "--")
+        #expect(formatTemperature(Double.nan) == "--")
     }
 
     @Test("StreamFrameAccumulator extracts split static & metric blocks across chunk boundaries")
@@ -558,12 +562,117 @@ struct ServerMonitorCoreTests {
                 #expect(frame.snapshot.processSummary.totalProcesses > 0)
                 #expect(!frame.snapshot.topProcesses.isEmpty)
                 #expect(frame.snapshot.topProcesses.count <= 20)
+                if frame.snapshot.thermal.hasTemperature {
+                    let primary = frame.snapshot.thermal.primaryCelsius ?? 0
+                    #expect(primary >= 5.0 && primary <= 125.0)
+                    #expect(!frame.snapshot.thermal.sensors.isEmpty)
+                }
                 gotFrame = true
                 break
             }
         }
         await session.stop()
         #expect(gotFrame)
+    }
+
+    @Test("LinuxMetricsParser parses Linux hwmon, thermal_zone fallback, GPU temp merge, and Darwin thermal frames")
+    func thermalParsingContract() async throws {
+        let provider = RemoteCollectorScriptProvider()
+        let script = provider.makeCollectorScript(intervalSeconds: 2, includeProcesses: false)
+        #expect(script.contains(CollectorFrameMarkers.thermal))
+
+        let parser = LinuxMetricsParser()
+        let t1 = Date(timeIntervalSince1970: 1_750_000_100)
+        let linuxFrame = """
+        ---UPTIME---
+        3600.0 7200.0
+        ---MEMINFO---
+        MemTotal: 16000000 kB
+        MemAvailable: 8000000 kB
+        ---GPU---
+        TIME_MS=1750000100000
+        NVIDIA\t0\t0000:01:00.0\tNVIDIA GeForce RTX 4090\t42\t4096\t24576\t64\t180.5\t2520\t2700
+        ---THERMAL---
+        HWMON\tcoretemp\tPackage id 0\t54000\t100000
+        HWMON\tcoretemp\tCore 0\t51000\t100000
+        HWMON\tcoretemp\tCore 1\t52000\t100000
+        HWMON\tnvme\tComposite\t41500\t84850
+        HWMON\tnvme\tSensor 1\t42000\t84850
+        HWMON\tacpitz\t\t38000\t105000
+        HWMON\tbogus\tbad\t-273000\t
+        HWMON\tbogus2\tzero\t0\t
+        TZ\tx86_pkg_temp\t55000
+        TZ\tacpitz\t39000
+        """
+
+        let parsed = try await parser.parseMetricFrame(
+            linuxFrame,
+            timestamp: t1,
+            latencyMs: 10.0,
+            includeVirtualNetwork: false
+        )
+        let thermal = parsed.snapshot.thermal
+        #expect(thermal.hasTemperature)
+        #expect(thermal.cpuCelsius == 54.0)
+        #expect(thermal.gpuCelsius == 64.0)
+        #expect(thermal.systemCelsius == 38.0)
+        #expect(thermal.primaryCelsius == 54.0)
+        #expect(thermal.maxCelsius == 64.0)
+        #expect(parsed.point.cpuTempCelsius == 54.0)
+        // Individual Core 0/1, NVMe Sensor 1, bogus sensors, and duplicate TZ zones must be filtered/deduped
+        #expect(thermal.sensors.count == 4)
+        #expect(thermal.sensors.map(\.category) == [.cpu, .gpu, .motherboard, .disk])
+        #expect(thermal.sensors.first(where: { $0.category == .disk })?.celsius == 41.5)
+
+        // Thermal-zone-only ARM SBC frame (e.g. Raspberry Pi)
+        let armFrame = """
+        ---UPTIME---
+        3602.0 7204.0
+        ---THERMAL---
+        TZ\tcpu-thermal\t49250
+        """
+        let armParsed = try await parser.parseMetricFrame(
+            armFrame,
+            timestamp: t1.addingTimeInterval(2),
+            latencyMs: 8.0,
+            includeVirtualNetwork: false
+        )
+        #expect(armParsed.snapshot.thermal.cpuCelsius == 49.25)
+        #expect(armParsed.snapshot.thermal.primaryCelsius == 49.25)
+
+        // Remote macOS Darwin thermal frame (smctemp / osx-cpu-temp + AppleSmartBattery)
+        let darwinFrame = """
+        ---UPTIME---
+        3604.0 7208.0
+        ---THERMAL---
+        DARWIN\tCPU\t51.4°C
+        DARWIN\tGPU\t44.2 C
+        DARWIN_BAT\t3125
+        """
+        let darwinParsed = try await parser.parseMetricFrame(
+            darwinFrame,
+            timestamp: t1.addingTimeInterval(4),
+            latencyMs: 6.0,
+            includeVirtualNetwork: false
+        )
+        #expect(darwinParsed.snapshot.thermal.cpuCelsius == 51.4)
+        #expect(darwinParsed.snapshot.thermal.gpuCelsius == 44.2)
+        #expect(darwinParsed.snapshot.thermal.sensors.contains(where: { $0.category == .battery && abs($0.celsius - 31.25) < 0.01 }))
+
+        // Cloud VM with no thermal section -> cleanly empty
+        let vmFrame = """
+        ---UPTIME---
+        3606.0 7212.0
+        """
+        let vmParsed = try await parser.parseMetricFrame(
+            vmFrame,
+            timestamp: t1.addingTimeInterval(6),
+            latencyMs: 5.0,
+            includeVirtualNetwork: false
+        )
+        #expect(!vmParsed.snapshot.thermal.hasTemperature)
+        #expect(vmParsed.snapshot.thermal.primaryCelsius == nil)
+        #expect(vmParsed.point.cpuTempCelsius == nil)
     }
     #endif
 }
