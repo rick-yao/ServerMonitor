@@ -12,18 +12,30 @@ enum SSHExecStreamChunk: Sendable {
 }
 
 /// `ChannelInboundHandler` attached to an `NIOSSH` `.session` child channel.
-/// Executes `sh -s`, pipes the POSIX collector script into stdin, half-closes stdin EOF,
-/// and streams stdout/stderr chunks to the session consumer.
+/// Supports two execution modes:
+/// - `.pipedShellScript`: executes `sh -s`, pipes the script into stdin, and half-closes stdin EOF.
+/// - `.directCommandKeepStdinOpen`: executes the command directly and keeps outbound stdin OPEN
+///   so remote long-running streams (e.g. `docker logs --follow`) can monitor stdin EOF for instant teardown.
 final class NIOSSHExecChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
 
-    private let scriptData: Data
+    enum ExecMode: Sendable {
+        case pipedShellScript(Data)
+        case directCommandKeepStdinOpen(String)
+    }
+
+    private let mode: ExecMode
     private let continuation: AsyncStream<SSHExecStreamChunk>.Continuation
     private var didFinish = false
 
     init(script: String, continuation: AsyncStream<SSHExecStreamChunk>.Continuation) {
-        self.scriptData = Data(script.utf8)
+        self.mode = .pipedShellScript(Data(script.utf8))
+        self.continuation = continuation
+    }
+
+    init(directCommand: String, continuation: AsyncStream<SSHExecStreamChunk>.Continuation) {
+        self.mode = .directCommandKeepStdinOpen(directCommand)
         self.continuation = continuation
     }
 
@@ -34,32 +46,46 @@ final class NIOSSHExecChannelHandler: ChannelInboundHandler, @unchecked Sendable
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        let execRequest = SSHChannelRequestEvent.ExecRequest(command: "sh -s", wantReply: true)
         let loopBoundContext = NIOLoopBound(context, eventLoop: context.eventLoop)
-        let scriptBytes = self.scriptData
 
-        context.triggerUserOutboundEvent(execRequest).whenComplete { [weak self] result in
-            let ctx = loopBoundContext.value
-            let handler = self
-            switch result {
-            case .success:
-                var buffer = ctx.channel.allocator.buffer(capacity: scriptBytes.count)
-                buffer.writeBytes(scriptBytes)
-                let payload = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
-                ctx.writeAndFlush(NIOAny(payload)).whenComplete { writeResult in
-                    let writeCtx = loopBoundContext.value
-                    switch writeResult {
-                    case .success:
-                        // Half-close outbound stdin so `sh -s` receives EOF and runs continuously.
-                        writeCtx.close(mode: .output, promise: nil)
-                    case .failure(let error):
-                        handler?.emitError("写入采集脚本失败：\(error.localizedDescription)")
-                        writeCtx.close(promise: nil)
+        switch mode {
+        case .pipedShellScript(let scriptBytes):
+            let execRequest = SSHChannelRequestEvent.ExecRequest(command: "sh -s", wantReply: true)
+            context.triggerUserOutboundEvent(execRequest).whenComplete { [weak self] result in
+                let ctx = loopBoundContext.value
+                let handler = self
+                switch result {
+                case .success:
+                    var buffer = ctx.channel.allocator.buffer(capacity: scriptBytes.count)
+                    buffer.writeBytes(scriptBytes)
+                    let payload = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
+                    ctx.writeAndFlush(NIOAny(payload)).whenComplete { writeResult in
+                        let writeCtx = loopBoundContext.value
+                        switch writeResult {
+                        case .success:
+                            // Half-close outbound stdin so `sh -s` receives EOF and runs continuously.
+                            writeCtx.close(mode: .output, promise: nil)
+                        case .failure(let error):
+                            handler?.emitError("写入采集脚本失败：\(error.localizedDescription)")
+                            writeCtx.close(promise: nil)
+                        }
                     }
+                case .failure(let error):
+                    handler?.emitError("启动远端采集脚本失败：\(error.localizedDescription)")
+                    ctx.close(promise: nil)
                 }
-            case .failure(let error):
-                handler?.emitError("启动远端采集脚本失败：\(error.localizedDescription)")
-                ctx.close(promise: nil)
+            }
+
+        case .directCommandKeepStdinOpen(let command):
+            let execRequest = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)
+            context.triggerUserOutboundEvent(execRequest).whenComplete { [weak self] result in
+                let ctx = loopBoundContext.value
+                let handler = self
+                if case .failure(let error) = result {
+                    handler?.emitError("启动远端流式命令失败：\(error.localizedDescription)")
+                    ctx.close(promise: nil)
+                }
+                // Intentionally leave outbound stdin open until caller signals shutdown / closes channel.
             }
         }
     }

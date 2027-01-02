@@ -211,7 +211,7 @@ public final class NIOSSHMonitoringSession: SSHMonitoringSession, @unchecked Sen
         guard let parentChannel = stateLock.withLock({ activeParentChannel }), parentChannel.isActive else {
             throw ContainerControlError.serverDisconnected
         }
-        let script = try ContainerCommandBuilder.makeLogsCommand(
+        let command = try ContainerCommandBuilder.makeLogsCommand(
             runtime: runtime,
             containerId: containerId,
             tailLines: tailLines,
@@ -225,9 +225,9 @@ public final class NIOSSHMonitoringSession: SSHMonitoringSession, @unchecked Sen
 
         let childChannel: Channel
         do {
-            childChannel = try await createExecChildChannel(
+            childChannel = try await createDirectExecChildChannel(
                 on: parentChannel,
-                script: script,
+                command: command,
                 continuation: rawCont
             )
         } catch {
@@ -271,7 +271,26 @@ public final class NIOSSHMonitoringSession: SSHMonitoringSession, @unchecked Sen
 
             continuation.onTermination = { _ in
                 readerTask.cancel()
-                childChannel.close(promise: nil)
+                childChannel.eventLoop.execute {
+                    guard childChannel.isActive else {
+                        childChannel.close(promise: nil)
+                        return
+                    }
+                    // Write `\n` + half-close outbound stdin (`SSH_MSG_CHANNEL_EOF`) so the remote
+                    // fd-3 watchdog immediately kills `docker/podman logs --follow` even on quiet
+                    // containers, then force-close the channel shortly after if still open.
+                    var buf = childChannel.allocator.buffer(capacity: 1)
+                    buf.writeInteger(UInt8(0x0A))
+                    let signal = SSHChannelData(type: .channel, data: .byteBuffer(buf))
+                    childChannel.writeAndFlush(signal).whenComplete { _ in
+                        childChannel.close(mode: .output, promise: nil)
+                        childChannel.eventLoop.scheduleTask(in: .milliseconds(250)) {
+                            if childChannel.isActive {
+                                childChannel.close(promise: nil)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -629,6 +648,33 @@ public final class NIOSSHMonitoringSession: SSHMonitoringSession, @unchecked Sen
                     }
                     return childChannel.eventLoop.makeCompletedFuture {
                         let execHandler = NIOSSHExecChannelHandler(script: script, continuation: continuation)
+                        try childChannel.pipeline.syncOperations.addHandler(execHandler)
+                    }
+                }
+                return promise.futureResult
+            } catch {
+                return parentChannel.eventLoop.makeFailedFuture(error)
+            }
+        }.get()
+    }
+
+    private func createDirectExecChildChannel(
+        on parentChannel: Channel,
+        command: String,
+        continuation: AsyncStream<SSHExecStreamChunk>.Continuation
+    ) async throws -> Channel {
+        try await parentChannel.eventLoop.flatSubmit {
+            do {
+                let sshHandler = try parentChannel.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                let promise = parentChannel.eventLoop.makePromise(of: Channel.self)
+                sshHandler.createChannel(promise) { childChannel, channelType in
+                    guard channelType == .session else {
+                        return childChannel.eventLoop.makeFailedFuture(
+                            NIOSSHTransportError.execRequestFailed("意外的 SSH 通道类型")
+                        )
+                    }
+                    return childChannel.eventLoop.makeCompletedFuture {
+                        let execHandler = NIOSSHExecChannelHandler(directCommand: command, continuation: continuation)
                         try childChannel.pipeline.syncOperations.addHandler(execHandler)
                     }
                 }

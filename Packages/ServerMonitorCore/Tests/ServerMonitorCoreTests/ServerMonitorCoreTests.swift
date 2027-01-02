@@ -706,7 +706,15 @@ struct ServerMonitorCoreTests {
             tailLines: 200,
             timestamps: true
         )
-        #expect(logCmd.contains("exec \"$RT\" logs --follow --tail 200 --timestamps 'a1b2c3d4e5f6' 2>&1"))
+        #expect(logCmd.hasPrefix("sh -c '"))
+        #expect(logCmd.hasSuffix("'"))
+        let innerLogCmd = String(logCmd.dropFirst("sh -c '".count).dropLast())
+        #expect(!innerLogCmd.contains("'"))
+        #expect(innerLogCmd.contains("exec 3<&0"))
+        #expect(innerLogCmd.contains("\"$RT\" logs --follow --tail 200 --timestamps a1b2c3d4e5f6 </dev/null 3<&- 2>&1"))
+        #expect(innerLogCmd.contains("IFS= read -r _ <&3"))
+        #expect(innerLogCmd.contains("kill -TERM"))
+        #expect(innerLogCmd.contains("kill -KILL"))
 
         let psLine = "a1b2c3d4e5f67890\t/api-gateway\tnginx:1.27\trunning\tUp 2 minutes (healthy)\t0.0.0.0:443->443/tcp"
         let parsed = ContainerCommandBuilder.parseSinglePSRow(psLine)

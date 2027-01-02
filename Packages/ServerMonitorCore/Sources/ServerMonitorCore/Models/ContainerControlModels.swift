@@ -599,6 +599,18 @@ public enum ContainerCommandBuilder {
         }
     }
 
+    private static func runtimePrologueNoSingleQuotes(preferred: ContainerRuntimeKind?) -> String {
+        let pathPrefix = "export LC_ALL=C PATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin:/opt/homebrew/bin:/usr/local/bin:/Applications/OrbStack.app/Contents/MacOS/xbin\""
+        switch preferred {
+        case .docker:
+            return "\(pathPrefix); if command -v docker >/dev/null 2>&1; then RT=docker; elif command -v podman >/dev/null 2>&1; then RT=podman; else echo SM_NO_RUNTIME >&2; exit 127; fi"
+        case .podman:
+            return "\(pathPrefix); if command -v podman >/dev/null 2>&1; then RT=podman; elif command -v docker >/dev/null 2>&1; then RT=docker; else echo SM_NO_RUNTIME >&2; exit 127; fi"
+        case nil:
+            return "\(pathPrefix); if command -v docker >/dev/null 2>&1; then RT=docker; elif command -v podman >/dev/null 2>&1; then RT=podman; else echo SM_NO_RUNTIME >&2; exit 127; fi"
+        }
+    }
+
     /// Builds a single-roundtrip command that runs `start`/`stop`/`restart` AND immediately prints
     /// the updated `ps` row for that container so the UI updates in <1s without waiting for the 6s collector tick.
     public static func makeActionAndRefreshCommand(
@@ -629,6 +641,14 @@ public enum ContainerCommandBuilder {
         return "\(prologue); exec \"$RT\" inspect \(escapedID)"
     }
 
+    /// Builds a direct SSH exec command (`sh -c '...'`) for `logs --follow` with a POSIX
+    /// `stdin EOF` watchdog on fd 3.
+    ///
+    /// Callers MUST execute this directly as the SSH remote command while keeping stdin OPEN
+    /// for the duration of the stream. When the client sends `\n`, closes stdin, or drops the
+    /// SSH connection, the background watchdog (`IFS= read -r _ <&3`, shell builtin with zero
+    /// child processes) immediately terminates `docker/podman logs --follow` even on quiet
+    /// containers that emit no output and would otherwise never receive `SIGPIPE`.
     public static func makeLogsCommand(
         runtime: ContainerRuntimeKind?,
         containerId: String,
@@ -636,11 +656,11 @@ public enum ContainerCommandBuilder {
         timestamps: Bool = true
     ) throws -> String {
         let safeID = try validateContainerID(containerId)
-        let escapedID = shellEscape(safeID)
         let clampedTail = max(10, min(tailLines, 5_000))
         let tsFlag = timestamps ? " --timestamps" : ""
-        let prologue = runtimePrologue(preferred: runtime)
-        return "\(prologue); exec \"$RT\" logs --follow --tail \(clampedTail)\(tsFlag) \(escapedID) 2>&1"
+        let prologue = runtimePrologueNoSingleQuotes(preferred: runtime)
+        let inner = "\(prologue); exec 3<&0; \"$RT\" logs --follow --tail \(clampedTail)\(tsFlag) \(safeID) </dev/null 3<&- 2>&1 & P=$!; (IFS= read -r _ <&3 || true; kill -TERM \"$P\" 2>/dev/null; sleep 0.3 2>/dev/null || sleep 1; kill -KILL \"$P\" 2>/dev/null) >/dev/null 2>&1 & W=$!; exec 3<&-; trap \"kill -TERM $P $W 2>/dev/null; exit 0\" HUP INT TERM; wait \"$P\"; RC=$?; kill \"$W\" 2>/dev/null; exit \"$RC\""
+        return "sh -c '\(inner)'"
     }
 
     /// Parses one tab-delimited `ps --format` line back into a `ContainerEntry`.

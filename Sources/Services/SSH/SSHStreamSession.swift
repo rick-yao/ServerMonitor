@@ -603,14 +603,50 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
         tailLines: Int,
         timestamps: Bool
     ) async throws -> AsyncThrowingStream<Data, Error> {
-        let script = try ContainerCommandBuilder.makeLogsCommand(
+        let remoteCommand = try ContainerCommandBuilder.makeLogsCommand(
             runtime: runtime,
             containerId: containerId,
             tailLines: tailLines,
             timestamps: timestamps
         )
         let useControlSocket = FileManager.default.fileExists(atPath: controlSocketPath)
-        let (args, askPassHelper) = try prepareSSHInvocation(useControlSocket: useControlSocket)
+        let (args, askPassHelper) = try prepareSSHInvocation(
+            useControlSocket: useControlSocket,
+            remoteCommand: remoteCommand
+        )
+
+        final class StdinShutdownGuard: @unchecked Sendable {
+            private let lock = NSLock()
+            private let handle: FileHandle
+            private var closed = false
+
+            init(handle: FileHandle) {
+                self.handle = handle
+            }
+
+            func signalShutdownAndClose() {
+                let shouldSignal = lock.withLock { () -> Bool in
+                    guard !closed else { return false }
+                    closed = true
+                    return true
+                }
+                guard shouldSignal else { return }
+                // Sending `\n` + EOF immediately wakes the remote `IFS= read -r _ <&3` watchdog
+                // so `docker/podman logs --follow` is terminated cleanly even on quiet containers.
+                try? handle.write(contentsOf: Data([0x0A]))
+                try? handle.close()
+            }
+
+            func closeOnly() {
+                let shouldClose = lock.withLock { () -> Bool in
+                    guard !closed else { return false }
+                    closed = true
+                    return true
+                }
+                guard shouldClose else { return }
+                try? handle.close()
+            }
+        }
 
         return AsyncThrowingStream { continuation in
             let proc = Process()
@@ -627,6 +663,9 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
             proc.standardOutput = stdoutPipe
             proc.standardError = stderrPipe
 
+            // Keep stdin OPEN for the entire lifetime of the log stream so the remote fd-3
+            // watchdog only triggers when the stream terminates or the SSH connection drops.
+            let stdinGuard = StdinShutdownGuard(handle: stdinPipe.fileHandleForWriting)
             let stdoutReader = NonBlockingPipeReader(handle: stdoutPipe.fileHandleForReading)
             let stderrReader = NonBlockingPipeReader(handle: stderrPipe.fileHandleForReading)
             let stderrCollector = BoundedStderrCollector(limitBytes: 8 * 1024)
@@ -667,7 +706,7 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
                 }
                 stdoutReader.close()
                 stderrReader.close()
-                try? stdinPipe.fileHandleForWriting.close()
+                stdinGuard.closeOnly()
                 askPassHelper?.cleanup()
 
                 if finished.terminationStatus != 0 && finished.terminationReason == .exit {
@@ -683,12 +722,20 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
             continuation.onTermination = { _ in
                 stdoutReader.close()
                 stderrReader.close()
-                try? stdinPipe.fileHandleForWriting.close()
                 askPassHelper?.cleanup()
+                // Signal remote watchdog first on a utility queue so we never block the caller,
+                // then enforce local ssh termination shortly after if it has not already exited.
+                DispatchQueue.global(qos: .utility).async {
+                    stdinGuard.signalShutdownAndClose()
+                }
                 if proc.isRunning {
-                    proc.terminate()
                     let pid = proc.processIdentifier
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
+                        if proc.isRunning {
+                            proc.terminate()
+                        }
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.65) {
                         if proc.isRunning {
                             _ = kill(pid, SIGKILL)
                         }
@@ -698,23 +745,20 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
 
             do {
                 try proc.run()
-                let payload = Data((script + "\n").utf8)
-                let writeHandle = stdinPipe.fileHandleForWriting
-                DispatchQueue.global(qos: .utility).async {
-                    try? writeHandle.write(contentsOf: payload)
-                    try? writeHandle.close()
-                }
             } catch {
                 stdoutReader.close()
                 stderrReader.close()
-                try? stdinPipe.fileHandleForWriting.close()
+                stdinGuard.closeOnly()
                 askPassHelper?.cleanup()
                 continuation.finish(throwing: ContainerControlError.commandFailed(error.localizedDescription))
             }
         }
     }
 
-    private func prepareSSHInvocation(useControlSocket: Bool) throws -> (arguments: [String], askPass: AskPassHelper?) {
+    private func prepareSSHInvocation(
+        useControlSocket: Bool,
+        remoteCommand: String = "sh -s"
+    ) throws -> (arguments: [String], askPass: AskPassHelper?) {
         var managedKeyPath: String?
         if case .managedKey = config.authMethod {
             managedKeyPath = try managedKeyManager.materializePrivateKeyFile()
@@ -724,7 +768,8 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
             let args = SSHCommandBuilder.buildArguments(
                 for: config,
                 managedKeyPath: managedKeyPath,
-                controlMasterMode: .slave(socketPath: controlSocketPath)
+                controlMasterMode: .slave(socketPath: controlSocketPath),
+                remoteCommand: remoteCommand
             )
             return (args, nil)
         }
@@ -738,7 +783,8 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
         let args = SSHCommandBuilder.buildArguments(
             for: config,
             managedKeyPath: managedKeyPath,
-            controlMasterMode: .none
+            controlMasterMode: .none,
+            remoteCommand: remoteCommand
         )
         return (args, askPass)
     }
