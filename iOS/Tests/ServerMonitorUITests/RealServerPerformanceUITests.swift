@@ -88,4 +88,55 @@ final class RealServerPerformanceUITests: XCTestCase {
             procScroll.swipeDown(velocity: .fast)
         }
     }
+
+    /// Strictly READ-ONLY real-world benchmark on the top-level 「容器」 Tab, real `docker/podman inspect`,
+    /// and real `logs --follow` streaming over multiplexed `swift-nio-ssh` subchannels.
+    /// Never invokes start / stop / restart.
+    func testRealServerContainersTabAndLiveLogsPerformance() {
+        let app = launchRealApp()
+
+        let serverTable = app.tables["server.list.table"]
+        XCTAssertTrue(serverTable.waitForExistence(timeout: 8), "真实服务器列表未出现")
+
+        // Wait for live SSH sessions to connect and receive first real container snapshot
+        Thread.sleep(forTimeInterval: 4.0)
+
+        app.tabBars.buttons["容器"].tap()
+        let containerTable = app.tables["container.list.table"]
+        XCTAssertTrue(
+            containerTable.waitForExistence(timeout: 8),
+            "未检测到真实容器列表（请确认至少一台已连接服务器运行了 Docker / Podman）"
+        )
+        XCTAssertGreaterThanOrEqual(containerTable.cells.count, 1, "真实容器列表为空")
+
+        let metrics: [XCTMetric] = [
+            XCTOSSignpostMetric.scrollingAndDecelerationMetric,
+            XCTCPUMetric(application: app),
+            XCTMemoryMetric(application: app)
+        ]
+
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+
+        measure(metrics: metrics, options: options) {
+            containerTable.swipeUp(velocity: .fast)
+            containerTable.swipeDown(velocity: .fast)
+
+            // Tap first real container (read-only detail inspect + live logs)
+            containerTable.cells.element(boundBy: 0).tap()
+
+            let liveLogsBtn = app.segmentedControls.buttons["实时日志"]
+            if liveLogsBtn.waitForExistence(timeout: 4) {
+                // Wait briefly for real inspect to finish, then switch to Live Logs
+                Thread.sleep(forTimeInterval: 1.0)
+                liveLogsBtn.tap()
+                Thread.sleep(forTimeInterval: 2.0)
+                // Switch back to Detail (verifies log stream teardown & zero hitch)
+                app.segmentedControls.buttons["详细信息"].tap()
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            _ = containerTable.waitForExistence(timeout: 4)
+        }
+    }
 }

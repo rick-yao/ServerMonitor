@@ -40,6 +40,7 @@ final class ContainerDetailViewController: UIViewController {
     private var inspectInfo: ContainerInspectInfo?
     private var inspectTask: Task<Void, Never>?
     private var revealedSecrets: Set<String> = []
+    private var showAllEnvVars = false
     private var lastObservedRevision: UInt64 = .max
     private var lastObservedInFlight: ContainerAction?
 
@@ -364,7 +365,12 @@ final class ContainerDetailViewController: UIViewController {
         envCard.isHidden = false
         envCard.setTrailingText("\(envVars.count) 项")
 
-        for item in envVars {
+        let collapsedLimit = 12
+        let visibleItems = (!showAllEnvVars && envVars.count > collapsedLimit)
+            ? Array(envVars.prefix(collapsedLimit))
+            : envVars
+
+        for item in visibleItems {
             let hidden = item.isSensitive && !revealedSecrets.contains(item.key)
             let displayVal = hidden ? "••••••••••••（点按显示）" : item.value
             let row = makeInteractiveKeyValueRow(
@@ -387,6 +393,24 @@ final class ContainerDetailViewController: UIViewController {
                 }
             }
             envCard.contentStack.addArrangedSubview(row)
+        }
+
+        if envVars.count > collapsedLimit {
+            let toggleBtn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.tinted()
+            cfg.title = showAllEnvVars ? "收起环境变量" : "展开全部 \(envVars.count) 项环境变量"
+            cfg.image = UIImage(systemName: showAllEnvVars ? "chevron.up" : "chevron.down")
+            cfg.imagePadding = 5
+            cfg.cornerStyle = .capsule
+            cfg.buttonSize = .small
+            toggleBtn.configuration = cfg
+            toggleBtn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                Haptics.light()
+                self.showAllEnvVars.toggle()
+                self.renderEnvironmentCard(envVars)
+            }, for: .touchUpInside)
+            envCard.contentStack.addArrangedSubview(toggleBtn)
         }
     }
 

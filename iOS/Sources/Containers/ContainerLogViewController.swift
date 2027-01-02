@@ -1,8 +1,12 @@
 import ServerMonitorCore
 import UIKit
 
-/// High-performance virtualized real-time container log viewer for iOS.
-/// Uses `UITableView` cell reuse + 60ms coalesced 3,000-line background `ContainerLogStreamCoordinator`.
+/// Extreme-performance virtualized real-time container log viewer for iOS.
+/// - ZERO `UITableView.automaticDimension` (O(1) deterministic cached row heights using monospaced advance)
+/// - ZERO `NSLayoutConstraint` inside log cells (100% manual frame layout)
+/// - ZERO `NSMutableAttributedString` per-row allocations (dual `UILabel` with dirty checks)
+/// - Incremental `insertRows` on append (no full-table `reloadData()` on live log ticks)
+/// - Event-driven 100ms coalescing (ZERO idle polling timers) + bounded 1,500-line ring buffer
 final class ContainerLogViewController: UIViewController {
     private let container: AppContainer
     private let serverId: UUID
@@ -19,18 +23,28 @@ final class ContainerLogViewController: UIViewController {
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let jumpToBottomButton = UIButton(type: .system)
 
-    private let coordinator = ContainerLogStreamCoordinator(capacity: 3_000, coalesceMilliseconds: 65)
+    private let coordinator = ContainerLogStreamCoordinator(capacity: 1_500, coalesceMilliseconds: 100)
     private var streamTask: Task<Void, Never>?
     private var pendingFlushTask: Task<Void, Never>?
     private nonisolated(unsafe) var bgObserver: NSObjectProtocol?
 
-    private var allLines: [ContainerLogLine] = []
     private var visibleLines: [ContainerLogLine] = []
+    private var rowHeights: [CGFloat] = []
+    private var lastRenderedFirstID: UInt64?
+    private var lastTableWidth: CGFloat = 0
+
     private var searchQuery: String = ""
     private var showTimestamps: Bool = true
     private var autoScroll: Bool = true
     private var tailLines: Int = 200
     private var isStreamingActive: Bool = false
+
+    private static let codeFont = Theme.codeFont(size: 11)
+    private static let charWidth: CGFloat = {
+        max(6.0, ("M" as NSString).size(withAttributes: [.font: Theme.codeFont(size: 11)]).width)
+    }()
+    private static let lineHeight: CGFloat = ceil(Theme.codeFont(size: 11).lineHeight)
+    private static let tsColumnWidth: CGFloat = 76
 
     init(container: AppContainer, serverId: UUID, containerId: String) {
         self.container = container
@@ -66,6 +80,18 @@ final class ContainerLogViewController: UIViewController {
         }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = tableView.bounds.width
+        if w > 40 && abs(w - lastTableWidth) > 1.0 {
+            lastTableWidth = w
+            if !visibleLines.isEmpty {
+                recomputeAllRowHeights(tableWidth: w)
+                tableView.reloadData()
+            }
+        }
+    }
+
     func startStreamingIfNeeded() {
         guard streamTask == nil else { return }
         startStreaming()
@@ -83,8 +109,9 @@ final class ContainerLogViewController: UIViewController {
     /// Stops live streaming AND immediately frees buffered log rows when hidden.
     func stopAndClear() {
         stopStreaming()
-        allLines.removeAll(keepingCapacity: false)
         visibleLines.removeAll(keepingCapacity: false)
+        rowHeights.removeAll(keepingCapacity: false)
+        lastRenderedFirstID = nil
         tableView.reloadData()
         let coord = coordinator
         Task { await coord.clear() }
@@ -155,8 +182,7 @@ final class ContainerLogViewController: UIViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(LogLineCell.self, forCellReuseIdentifier: LogLineCell.reuseID)
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 22
+        tableView.estimatedRowHeight = 20
         tableView.keyboardDismissMode = .onDrag
         view.addSubview(tableView)
 
@@ -256,8 +282,9 @@ final class ContainerLogViewController: UIViewController {
         streamTask = Task { [weak self] in
             await coord.clear()
             await MainActor.run {
-                self?.allLines = []
-                self?.visibleLines = []
+                self?.visibleLines.removeAll(keepingCapacity: true)
+                self?.rowHeights.removeAll(keepingCapacity: true)
+                self?.lastRenderedFirstID = nil
                 self?.tableView.reloadData()
             }
 
@@ -309,7 +336,7 @@ final class ContainerLogViewController: UIViewController {
         guard pendingFlushTask == nil else { return }
         let coord = coordinator
         pendingFlushTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(70))
+            try? await Task.sleep(for: .milliseconds(105))
             guard let self else { return }
             self.pendingFlushTask = nil
             guard !Task.isCancelled else { return }
@@ -327,9 +354,37 @@ final class ContainerLogViewController: UIViewController {
         } else {
             nextVisible = await coordinator.filteredLines(matching: query)
         }
-        allLines = batch.lines
+
+        let effectiveW = tableView.bounds.width > 40 ? tableView.bounds.width : max(280, view.bounds.width - Theme.pagePadding * 2)
+        lastTableWidth = effectiveW
+
+        let oldCount = visibleLines.count
+        let newCount = nextVisible.count
+        let newFirstID = nextVisible.first?.id
+
+        let isPureAppend = oldCount > 0
+            && newCount > oldCount
+            && newFirstID == lastRenderedFirstID
+
         visibleLines = nextVisible
-        tableView.reloadData()
+        lastRenderedFirstID = newFirstID
+
+        if isPureAppend {
+            rowHeights.reserveCapacity(newCount)
+            var indexPaths: [IndexPath] = []
+            indexPaths.reserveCapacity(newCount - oldCount)
+            for idx in oldCount..<newCount {
+                rowHeights.append(computeRowHeight(for: nextVisible[idx], tableWidth: effectiveW))
+                indexPaths.append(IndexPath(row: idx, section: 0))
+            }
+            UIView.performWithoutAnimation {
+                tableView.insertRows(at: indexPaths, with: .none)
+            }
+        } else {
+            recomputeAllRowHeights(tableWidth: effectiveW)
+            tableView.reloadData()
+        }
+
         updateStatusHeader(
             text: "\(isStreamingActive ? "实时" : "已结束") · \(visibleLines.count) 行",
             color: isStreamingActive ? Theme.online : Theme.offline
@@ -338,6 +393,29 @@ final class ContainerLogViewController: UIViewController {
             let lastRow = IndexPath(row: visibleLines.count - 1, section: 0)
             tableView.scrollToRow(at: lastRow, at: .bottom, animated: false)
         }
+    }
+
+    private func recomputeAllRowHeights(tableWidth: CGFloat) {
+        rowHeights.removeAll(keepingCapacity: true)
+        rowHeights.reserveCapacity(visibleLines.count)
+        for line in visibleLines {
+            rowHeights.append(computeRowHeight(for: line, tableWidth: tableWidth))
+        }
+    }
+
+    /// O(1)-style monospaced height estimation (zero CoreText `boundingRect`, zero Auto Layout solver).
+    private func computeRowHeight(for line: ContainerLogLine, tableWidth: CGFloat) -> CGFloat {
+        let showTS = showTimestamps && (line.shortTimestamp?.isEmpty == false)
+        let msgWidth = max(80, tableWidth - 20 - (showTS ? Self.tsColumnWidth : 0))
+        let charsPerLine = max(12, Int(floor(msgWidth / Self.charWidth)))
+
+        // Approximate display width in monospace columns (non-ASCII/CJK counts as 2 columns)
+        var cols = 0
+        for scalar in line.message.unicodeScalars {
+            cols &+= (scalar.value > 0x7F) ? 2 : 1
+        }
+        let wrappedLines = max(1, (cols + charsPerLine - 1) / charsPerLine)
+        return ceil(CGFloat(wrappedLines) * Self.lineHeight) + 5
     }
 
     private func updateStatusHeader(text: String, color: UIColor) {
@@ -359,6 +437,8 @@ final class ContainerLogViewController: UIViewController {
             active: showTimestamps,
             label: "切换时间戳"
         )
+        let w = tableView.bounds.width > 40 ? tableView.bounds.width : max(280, view.bounds.width - Theme.pagePadding * 2)
+        recomputeAllRowHeights(tableWidth: w)
         tableView.reloadData()
     }
 
@@ -366,8 +446,9 @@ final class ContainerLogViewController: UIViewController {
         Haptics.light()
         Task {
             await coordinator.clear()
-            allLines = []
-            visibleLines = []
+            visibleLines.removeAll(keepingCapacity: true)
+            rowHeights.removeAll(keepingCapacity: true)
+            lastRenderedFirstID = nil
             tableView.reloadData()
             updateStatusHeader(text: "实时 · 0 行", color: isStreamingActive ? Theme.online : Theme.offline)
         }
@@ -384,11 +465,16 @@ final class ContainerLogViewController: UIViewController {
         searchQuery = searchField.text ?? ""
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
+            let next: [ContainerLogLine]
             if query.isEmpty {
-                visibleLines = allLines
+                next = await coordinator.currentLines()
             } else {
-                visibleLines = await coordinator.filteredLines(matching: query)
+                next = await coordinator.filteredLines(matching: query)
             }
+            visibleLines = next
+            lastRenderedFirstID = next.first?.id
+            let w = tableView.bounds.width > 40 ? tableView.bounds.width : max(280, view.bounds.width - Theme.pagePadding * 2)
+            recomputeAllRowHeights(tableWidth: w)
             tableView.reloadData()
             updateStatusHeader(
                 text: "\(isStreamingActive ? "实时" : "已结束") · \(visibleLines.count) 行",
@@ -413,6 +499,11 @@ final class ContainerLogViewController: UIViewController {
 extension ContainerLogViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         visibleLines.count
+    }
+
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard indexPath.row < rowHeights.count else { return 20 }
+        return rowHeights[indexPath.row]
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -449,15 +540,20 @@ extension ContainerLogViewController: UITableViewDataSource, UITableViewDelegate
     }
 }
 
+/// Pure manual-frame log cell: ZERO Auto Layout constraints, ZERO `NSAttributedString` allocations.
 private final class LogLineCell: UITableViewCell {
     static let reuseID = "ContainerLogLineCell"
-    private let textViewLabel = UILabel()
 
     private static let codeFont = Theme.codeFont(size: 11)
-    private static let tsAttrs: [NSAttributedString.Key: Any] = [
-        .font: Theme.monoFont(size: 10.5),
-        .foregroundColor: UIColor.tertiaryLabel
-    ]
+    private static let tsFont = Theme.monoFont(size: 10.5)
+    private static let tsWidth: CGFloat = 72
+
+    private let tsLabel = UILabel()
+    private let msgLabel = UILabel()
+    private var showingTS = false
+    private var lastTS: String = ""
+    private var lastMsg: String = ""
+    private var lastLevel: ContainerLogLevel?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -465,43 +561,57 @@ private final class LogLineCell: UITableViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        textViewLabel.font = Self.codeFont
-        textViewLabel.numberOfLines = 0
-        textViewLabel.lineBreakMode = .byCharWrapping
-        textViewLabel.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(textViewLabel)
+        tsLabel.font = Self.tsFont
+        tsLabel.textColor = .tertiaryLabel
+        tsLabel.lineBreakMode = .byClipping
 
-        NSLayoutConstraint.activate([
-            textViewLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-            textViewLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
-            textViewLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            textViewLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10)
-        ])
+        msgLabel.font = Self.codeFont
+        msgLabel.numberOfLines = 0
+        msgLabel.lineBreakMode = .byCharWrapping
+
+        contentView.addSubview(tsLabel)
+        contentView.addSubview(msgLabel)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(with line: ContainerLogLine, showTimestamps: Bool) {
-        let msgColor: UIColor
-        switch line.level {
-        case .error: msgColor = Theme.danger
-        case .warning: msgColor = Theme.warning
-        case .debug: msgColor = .secondaryLabel
-        case .normal: msgColor = .label
-        }
-
-        if showTimestamps, let ts = line.shortTimestamp, !ts.isEmpty {
-            let attr = NSMutableAttributedString(string: "\(ts)  ", attributes: Self.tsAttrs)
-            attr.append(NSAttributedString(string: line.message, attributes: [
-                .font: Self.codeFont,
-                .foregroundColor: msgColor
-            ]))
-            textViewLabel.attributedText = attr
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = contentView.bounds.width
+        let h = contentView.bounds.height
+        let padX: CGFloat = 10
+        if showingTS {
+            tsLabel.frame = CGRect(x: padX, y: 2, width: Self.tsWidth, height: 15)
+            msgLabel.frame = CGRect(x: padX + Self.tsWidth + 4, y: 2, width: max(40, w - padX * 2 - Self.tsWidth - 4), height: max(15, h - 4))
         } else {
-            textViewLabel.attributedText = nil
-            textViewLabel.text = line.message
-            textViewLabel.textColor = msgColor
+            msgLabel.frame = CGRect(x: padX, y: 2, width: max(40, w - padX * 2), height: max(15, h - 4))
+        }
+    }
+
+    func configure(with line: ContainerLogLine, showTimestamps: Bool) {
+        let hasTS = showTimestamps && (line.shortTimestamp?.isEmpty == false)
+        if showingTS != hasTS {
+            showingTS = hasTS
+            tsLabel.isHidden = !hasTS
+            setNeedsLayout()
+        }
+        if hasTS, let ts = line.shortTimestamp, lastTS != ts {
+            lastTS = ts
+            tsLabel.text = ts
+        }
+        if lastMsg != line.message {
+            lastMsg = line.message
+            msgLabel.text = line.message
+        }
+        if lastLevel != line.level {
+            lastLevel = line.level
+            switch line.level {
+            case .error: msgLabel.textColor = Theme.danger
+            case .warning: msgLabel.textColor = Theme.warning
+            case .debug: msgLabel.textColor = .secondaryLabel
+            case .normal: msgLabel.textColor = .label
+            }
         }
     }
 }

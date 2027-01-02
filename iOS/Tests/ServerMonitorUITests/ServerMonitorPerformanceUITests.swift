@@ -59,7 +59,23 @@ final class ServerMonitorPerformanceUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(table.waitForExistence(timeout: 3))
 
-        // 4. Visit Tab 2 (SSH 密钥) and Tab 3 (设置 -> 已信任主机)
+        // 4. Visit Tab 2 (容器), Tab 3 (SSH 密钥), and Tab 4 (设置 -> 已信任主机)
+        app.tabBars.buttons["容器"].tap()
+        let containerTable = app.tables["container.list.table"]
+        XCTAssertTrue(containerTable.waitForExistence(timeout: 4), "Containers list table should appear in demo mode")
+        XCTAssertGreaterThanOrEqual(containerTable.cells.count, 1, "Demo mode should display containers")
+
+        // Open first container detail, toggle Live Logs, then switch back to Detail & pop
+        containerTable.cells.element(boundBy: 0).tap()
+        let liveLogsBtn = app.segmentedControls.buttons["实时日志"]
+        if liveLogsBtn.waitForExistence(timeout: 3) {
+            liveLogsBtn.tap()
+            Thread.sleep(forTimeInterval: 1.0)
+            app.segmentedControls.buttons["详细信息"].tap()
+        }
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(containerTable.waitForExistence(timeout: 3))
+
         app.tabBars.buttons["SSH 密钥"].tap()
         app.tabBars.buttons["设置"].tap()
 
@@ -71,6 +87,42 @@ final class ServerMonitorPerformanceUITests: XCTestCase {
 
         app.tabBars.buttons["服务器"].tap()
         XCTAssertTrue(table.waitForExistence(timeout: 3))
+    }
+
+    /// Automated CPU, Physical Memory, and 120Hz scrolling benchmark for the new top-level Containers tab,
+    /// Container Detail inspect view, and real-time Live Logs streaming + tab switching.
+    func testContainersTabAndLiveLogsPerformance() {
+        let app = launchDemoApp()
+
+        app.tabBars.buttons["容器"].tap()
+        let containerTable = app.tables["container.list.table"]
+        XCTAssertTrue(containerTable.waitForExistence(timeout: 5), "Containers list table should appear")
+        XCTAssertGreaterThanOrEqual(containerTable.cells.count, 1)
+
+        let metrics: [XCTMetric] = [
+            XCTOSSignpostMetric.scrollingAndDecelerationMetric,
+            XCTCPUMetric(application: app),
+            XCTMemoryMetric(application: app)
+        ]
+
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+
+        measure(metrics: metrics, options: options) {
+            containerTable.swipeUp(velocity: .fast)
+            containerTable.swipeDown(velocity: .fast)
+            containerTable.cells.element(boundBy: 0).tap()
+
+            let liveLogsBtn = app.segmentedControls.buttons["实时日志"]
+            if liveLogsBtn.waitForExistence(timeout: 3) {
+                liveLogsBtn.tap()
+                Thread.sleep(forTimeInterval: 1.5)
+                app.segmentedControls.buttons["详细信息"].tap()
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            _ = containerTable.waitForExistence(timeout: 3)
+        }
     }
 
     /// Automated 120Hz ProMotion scrolling & live-refresh telemetry benchmark on real hardware.
