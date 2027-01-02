@@ -1,5 +1,18 @@
 # 更新日志 (Changelog)
 
+## v1.6.1 (2027-01-02)
+
+### 核心引擎（macOS & iOS 共用）
+- **彻底修复远端静默容器残留 `docker/podman logs --follow` 进程问题**：`ContainerCommandBuilder.makeLogsCommand` 改用直接 `sh -c '...'` 执行并内置基于 `fd 3` 与 POSIX shell 内建命令 `IFS= read -r _ <&3`（零额外子进程）的 `stdin EOF` 守护；无论容器是否持续产生新日志输出、正常关闭日志页或网络突然断开，远端均会在数百毫秒内自动发送 `SIGTERM`/`SIGKILL` 终止 `logs --follow` 子进程，彻底消除 `PPID=1` 孤儿进程残留。
+
+### macOS
+- **OpenSSH 日志流通道优雅关停**：`SSHStreamSession.streamContainerLogs` 改为直接执行远端守护命令并保持 `stdin` 管道打开，关闭流时主动发送换行符与 EOF 触发远端守护即时回收，随后再兜底终止本地 `ssh` 子进程。
+
+### iOS
+- **NIOSSH 子通道 `stdin` 保活与即时回收**：`NIOSSHExecChannelHandler` 新增 `directCommandKeepStdinOpen` 模式，`NIOSSHMonitoringSession.streamContainerLogs` 关闭时先向远端发送换行符与 `SSH_MSG_CHANNEL_EOF`（`.output` 半关闭），触发远端立即清理 `logs --follow` 后再关闭子通道。
+
+---
+
 ## v1.6 (2027-01-02)
 
 ### 核心引擎（macOS & iOS 共用）
