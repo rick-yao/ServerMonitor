@@ -157,6 +157,42 @@ extension View {
         #endif
     }
 
+    /// Applies a native macOS 26+ Liquid Glass circle surface for compact icon action buttons.
+    @ViewBuilder
+    func liquidGlassCircle(tint: Color? = nil, interactive: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let baseGlass: Glass = {
+                var glass = Glass.regular
+                if let tint {
+                    glass = glass.tint(tint)
+                }
+                if interactive {
+                    glass = glass.interactive()
+                }
+                return glass
+            }()
+            self.background {
+                Color.clear
+                    .glassEffect(baseGlass, in: Circle())
+                    .allowsHitTesting(false)
+            }
+        } else {
+            self
+                .background((tint ?? Color.primary.opacity(0.06)), in: Circle())
+                .overlay(
+                    Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                )
+        }
+        #else
+        self
+            .background((tint ?? Color.primary.opacity(0.06)), in: Circle())
+            .overlay(
+                Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+            )
+        #endif
+    }
+
     /// Applies `.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)` on macOS 26+,
     /// falling back to `.bordered` / `.borderedProminent` on macOS 15, with pointing-hand cursor.
     @ViewBuilder

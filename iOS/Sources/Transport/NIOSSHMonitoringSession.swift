@@ -167,6 +167,191 @@ public final class NIOSSHMonitoringSession: SSHMonitoringSession, @unchecked Sen
         }
     }
 
+    // MARK: - Multiplexed Container Control, Inspect & Live Logs (Zero-Handshake Subchannels)
+
+    public func executeContainerAction(
+        _ action: ContainerAction,
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerEntry? {
+        let script = try ContainerCommandBuilder.makeActionAndRefreshCommand(
+            runtime: runtime,
+            action: action,
+            containerId: containerId
+        )
+        let result = try await runMultiplexedOneShot(script: script, timeoutSeconds: 30)
+        guard result.exitCode == 0 else {
+            throw ContainerControlError.commandFailed(result.stderr)
+        }
+        let outText = String(decoding: result.stdout, as: UTF8.self)
+        return ContainerCommandBuilder.parseSinglePSRow(outText)
+    }
+
+    public func inspectContainer(
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerInspectInfo {
+        let script = try ContainerCommandBuilder.makeInspectCommand(
+            runtime: runtime,
+            containerId: containerId
+        )
+        let result = try await runMultiplexedOneShot(script: script, timeoutSeconds: 15)
+        guard result.exitCode == 0 else {
+            throw ContainerControlError.commandFailed(result.stderr)
+        }
+        return try ContainerInspectInfo.parseInspectJSON(result.stdout, runtime: runtime ?? .docker)
+    }
+
+    public func streamContainerLogs(
+        containerId: String,
+        runtime: ContainerRuntimeKind?,
+        tailLines: Int,
+        timestamps: Bool
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        guard let parentChannel = stateLock.withLock({ activeParentChannel }), parentChannel.isActive else {
+            throw ContainerControlError.serverDisconnected
+        }
+        let script = try ContainerCommandBuilder.makeLogsCommand(
+            runtime: runtime,
+            containerId: containerId,
+            tailLines: tailLines,
+            timestamps: timestamps
+        )
+
+        var rawCont: AsyncStream<SSHExecStreamChunk>.Continuation!
+        let rawStream = AsyncStream<SSHExecStreamChunk> { c in
+            rawCont = c
+        }
+
+        let childChannel: Channel
+        do {
+            childChannel = try await createExecChildChannel(
+                on: parentChannel,
+                script: script,
+                continuation: rawCont
+            )
+        } catch {
+            throw ContainerControlError.commandFailed(error.localizedDescription)
+        }
+
+        return AsyncThrowingStream { continuation in
+            let readerTask = Task {
+                var stderrBuf = ""
+                var exitCode: Int32 = 0
+                for await chunk in rawStream {
+                    if Task.isCancelled { break }
+                    switch chunk {
+                    case .stdout(let data):
+                        if !data.isEmpty {
+                            continuation.yield(data)
+                        }
+                    case .stderr(let text):
+                        if stderrBuf.count < 4096 {
+                            stderrBuf.append(text)
+                        }
+                    case .exitStatus(let code):
+                        exitCode = code
+                    case .error(let msg):
+                        if stderrBuf.count < 4096 {
+                            stderrBuf.append(" " + msg)
+                        }
+                    case .closed:
+                        break
+                    }
+                }
+                if exitCode != 0 {
+                    let msg = stderrBuf.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !msg.isEmpty {
+                        continuation.finish(throwing: ContainerControlError.commandFailed(msg))
+                        return
+                    }
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                readerTask.cancel()
+                childChannel.close(promise: nil)
+            }
+        }
+    }
+
+    private func runMultiplexedOneShot(
+        script: String,
+        timeoutSeconds: Int
+    ) async throws -> (stdout: Data, stderr: String, exitCode: Int32) {
+        guard let parentChannel = stateLock.withLock({ activeParentChannel }), parentChannel.isActive else {
+            throw ContainerControlError.serverDisconnected
+        }
+
+        var rawCont: AsyncStream<SSHExecStreamChunk>.Continuation!
+        let rawStream = AsyncStream<SSHExecStreamChunk> { c in
+            rawCont = c
+        }
+
+        let childChannel: Channel
+        do {
+            childChannel = try await createExecChildChannel(
+                on: parentChannel,
+                script: script,
+                continuation: rawCont
+            )
+        } catch {
+            throw ContainerControlError.commandFailed(error.localizedDescription)
+        }
+
+        final class TimeoutFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var timedOut = false
+            func markTimedOut() { lock.withLock { timedOut = true } }
+            var isTimedOut: Bool { lock.withLock { timedOut } }
+        }
+        let timeoutFlag = TimeoutFlag()
+
+        return try await withTaskCancellationHandler {
+            let timeoutTask = Task {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                guard !Task.isCancelled else { return }
+                timeoutFlag.markTimedOut()
+                childChannel.close(promise: nil)
+            }
+            defer {
+                timeoutTask.cancel()
+                childChannel.close(promise: nil)
+            }
+
+            var stdout = Data()
+            var stderr = ""
+            var exitCode: Int32 = 0
+
+            for await chunk in rawStream {
+                if Task.isCancelled { break }
+                switch chunk {
+                case .stdout(let data):
+                    stdout.append(data)
+                case .stderr(let text):
+                    if stderr.count < 8192 { stderr.append(text) }
+                case .exitStatus(let code):
+                    exitCode = code
+                case .error(let msg):
+                    if stderr.count < 8192 { stderr.append(" " + msg) }
+                case .closed:
+                    break
+                }
+            }
+
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            if timeoutFlag.isTimedOut {
+                throw ContainerControlError.commandFailed("远程容器命令执行超时")
+            }
+            return (stdout, stderr, exitCode)
+        } onCancel: {
+            childChannel.close(promise: nil)
+        }
+    }
+
     // MARK: - Core Streaming & Reconnect Loop
 
     private func runLoop() async {

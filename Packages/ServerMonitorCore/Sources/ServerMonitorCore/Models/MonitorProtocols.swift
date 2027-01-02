@@ -94,10 +94,57 @@ public protocol SSHMonitoringSession: Sendable {
     func setProcessCollectionEnabled(_ enabled: Bool) async
     func pause() async
     func resume() async
+
+    /// Executes a lifecycle action (`start`/`stop`/`restart`) on one container, returning an
+    /// immediately refreshed `ContainerEntry` when available.
+    func executeContainerAction(
+        _ action: ContainerAction,
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerEntry?
+
+    /// Fetches on-demand full container metadata via `docker inspect` / `podman inspect`.
+    func inspectContainer(
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerInspectInfo
+
+    /// Streams real-time stdout/stderr UTF-8 chunks from `docker/podman logs --follow`.
+    /// Cancelling consumption terminates the underlying SSH subchannel / local subprocess.
+    func streamContainerLogs(
+        containerId: String,
+        runtime: ContainerRuntimeKind?,
+        tailLines: Int,
+        timestamps: Bool
+    ) async throws -> AsyncThrowingStream<Data, Error>
 }
 
 public extension SSHMonitoringSession {
     func terminateImmediately() {}
+
+    func executeContainerAction(
+        _ action: ContainerAction,
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerEntry? {
+        throw ContainerControlError.unsupported
+    }
+
+    func inspectContainer(
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerInspectInfo {
+        throw ContainerControlError.unsupported
+    }
+
+    func streamContainerLogs(
+        containerId: String,
+        runtime: ContainerRuntimeKind?,
+        tailLines: Int,
+        timestamps: Bool
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        throw ContainerControlError.unsupported
+    }
 }
 
 /// Factory that creates configured `SSHMonitoringSession` instances for `MonitorStore`.

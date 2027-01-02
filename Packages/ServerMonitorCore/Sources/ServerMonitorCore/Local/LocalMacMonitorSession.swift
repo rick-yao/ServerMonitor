@@ -34,7 +34,10 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
 
     // Throttled local container state (only queried every 10s if docker/podman binary exists)
     private var cachedContainers: ContainerSummary = .unavailable
+    private var cachedContainerStats: [String: (cpu: Double?, memUsed: UInt64?, memLimit: UInt64?, memPct: Double?)] = [:]
+    private var isLocalContainerStatsInFlight: Bool = false
     private var lastContainerPoll: Date?
+    private var lastContainerStatsPoll: Date?
     private var resolvedContainerBinary: (kind: ContainerRuntimeKind, path: String)?
     private var hasProbedContainerBinary: Bool = false
 
@@ -888,11 +891,414 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         }
 
         if entries.isEmpty {
+            cachedContainerStats.removeAll(keepingCapacity: true)
             cachedContainers = ContainerSummary(runtime: binary.kind, availability: .ok, containers: [])
         } else {
-            cachedContainers = ContainerSummary(runtime: binary.kind, availability: .ok, containers: entries)
+            // Merge latest async stats snapshot if available
+            let mergedEntries: [ContainerEntry] = entries.map { entry in
+                guard entry.state.isRunning, let stats = cachedContainerStats[entry.id] else {
+                    return entry
+                }
+                var copy = entry
+                copy.cpuPercent = stats.cpu
+                copy.memoryUsedBytes = stats.memUsed
+                copy.memoryLimitBytes = stats.memLimit
+                copy.memoryPercent = stats.memPct
+                return copy
+            }
+            cachedContainers = ContainerSummary(runtime: binary.kind, availability: .ok, containers: mergedEntries)
+
+            let hasRunning = mergedEntries.contains { $0.state.isRunning }
+            if hasRunning,
+               !isLocalContainerStatsInFlight,
+               (lastContainerStatsPoll == nil || now.timeIntervalSince(lastContainerStatsPoll!) >= 12.0) {
+                isLocalContainerStatsInFlight = true
+                lastContainerStatsPoll = now
+                let binPath = binary.path
+                Task.detached(priority: .utility) { [weak self] in
+                    let statsOut = Self.runQuickCommand(
+                        binPath,
+                        arguments: ["stats", "--no-stream", "--format", "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}"],
+                        timeoutSeconds: 6.0
+                    )
+                    let parsed = Self.parseLocalContainerStats(statsOut ?? "")
+                    await self?.applyLocalContainerStats(parsed)
+                }
+            }
         }
         return cachedContainers
+    }
+
+    private func applyLocalContainerStats(
+        _ stats: [String: (cpu: Double?, memUsed: UInt64?, memLimit: UInt64?, memPct: Double?)]
+    ) {
+        isLocalContainerStatsInFlight = false
+        guard !stats.isEmpty else { return }
+        cachedContainerStats = stats
+    }
+
+    private static func parseLocalContainerStats(
+        _ raw: String
+    ) -> [String: (cpu: Double?, memUsed: UInt64?, memLimit: UInt64?, memPct: Double?)] {
+        var map: [String: (cpu: Double?, memUsed: UInt64?, memLimit: UInt64?, memPct: Double?)] = [:]
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard cols.count >= 4 else { continue }
+            let id = String(cols[0].trimmingCharacters(in: .whitespaces).prefix(12))
+            guard !id.isEmpty else { continue }
+            let cpuStr = cols[1].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "")
+            let cpu = Double(cpuStr)
+            let memPctStr = cols[3].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "")
+            let memPct = Double(memPctStr)
+            let memParts = cols[2].split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+            let used = memParts.first.flatMap { parseHumanSize($0) }
+            let limit = memParts.count > 1 ? parseHumanSize(memParts[1]) : nil
+            map[id] = (cpu, used, limit, memPct)
+        }
+        return map
+    }
+
+    private static func parseHumanSize(_ raw: String) -> UInt64? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "--" else { return nil }
+        var numEnd = trimmed.startIndex
+        while numEnd < trimmed.endIndex {
+            let ch = trimmed[numEnd]
+            if ch.isNumber || ch == "." {
+                numEnd = trimmed.index(after: numEnd)
+            } else {
+                break
+            }
+        }
+        guard numEnd > trimmed.startIndex, let val = Double(trimmed[..<numEnd]) else { return nil }
+        let unit = trimmed[numEnd...].trimmingCharacters(in: .whitespaces).lowercased()
+        let mult: Double
+        switch unit {
+        case "b", "": mult = 1
+        case "kib": mult = 1024
+        case "kb": mult = 1000
+        case "mib": mult = 1024 * 1024
+        case "mb": mult = 1000 * 1000
+        case "gib": mult = 1024 * 1024 * 1024
+        case "gb": mult = 1000 * 1000 * 1000
+        case "tib": mult = 1024 * 1024 * 1024 * 1024
+        case "tb": mult = 1000 * 1000 * 1000 * 1000
+        default: mult = 1
+        }
+        return UInt64(max(0, val * mult))
+    }
+
+    // MARK: - Local Container Control, Inspect & Live Logs
+
+    private func resolveContainerBinary(preferred: ContainerRuntimeKind?) -> (kind: ContainerRuntimeKind, path: String)? {
+        if let existing = resolvedContainerBinary,
+           preferred == nil || existing.kind == preferred {
+            return existing
+        }
+        let dockerPaths: [(ContainerRuntimeKind, String)] = [
+            (.docker, "/opt/homebrew/bin/docker"),
+            (.docker, "/usr/local/bin/docker"),
+            (.docker, "/Applications/OrbStack.app/Contents/MacOS/xbin/docker")
+        ]
+        let podmanPaths: [(ContainerRuntimeKind, String)] = [
+            (.podman, "/opt/homebrew/bin/podman"),
+            (.podman, "/usr/local/bin/podman")
+        ]
+        let ordered = (preferred == .podman) ? (podmanPaths + dockerPaths) : (dockerPaths + podmanPaths)
+        for item in ordered where FileManager.default.isExecutableFile(atPath: item.1) {
+            resolvedContainerBinary = item
+            hasProbedContainerBinary = true
+            return item
+        }
+        return nil
+    }
+
+    public func executeContainerAction(
+        _ action: ContainerAction,
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerEntry? {
+        let safeID = try ContainerCommandBuilder.validateContainerID(containerId)
+        guard let binary = resolveContainerBinary(preferred: runtime) else {
+            throw ContainerControlError.runtimeUnavailable
+        }
+        let binPath = binary.path
+        let actionResult = try await Self.runAsyncProcess(
+            path: binPath,
+            arguments: [action.cliVerb, safeID],
+            timeoutSeconds: 30.0
+        )
+        guard actionResult.exitCode == 0 else {
+            let errText = String(decoding: actionResult.stderr, as: UTF8.self)
+            throw ContainerControlError.commandFailed(errText)
+        }
+
+        // Immediately fetch targeted container status so UI updates without waiting 10s
+        let psResult = try? await Self.runAsyncProcess(
+            path: binPath,
+            arguments: ["ps", "-a", "--no-trunc", "--filter", "id=\(safeID)", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}"],
+            timeoutSeconds: 5.0
+        )
+        if let psResult, psResult.exitCode == 0 {
+            let outStr = String(decoding: psResult.stdout, as: UTF8.self)
+            if let entry = ContainerCommandBuilder.parseSinglePSRow(outStr) {
+                lastContainerPoll = nil
+                return entry
+            }
+        }
+        lastContainerPoll = nil
+        return nil
+    }
+
+    public func inspectContainer(
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerInspectInfo {
+        let safeID = try ContainerCommandBuilder.validateContainerID(containerId)
+        guard let binary = resolveContainerBinary(preferred: runtime) else {
+            throw ContainerControlError.runtimeUnavailable
+        }
+        let result = try await Self.runAsyncProcess(
+            path: binary.path,
+            arguments: ["inspect", safeID],
+            timeoutSeconds: 15.0
+        )
+        guard result.exitCode == 0 else {
+            let errText = String(decoding: result.stderr, as: UTF8.self)
+            throw ContainerControlError.commandFailed(errText)
+        }
+        return try ContainerInspectInfo.parseInspectJSON(result.stdout, runtime: binary.kind)
+    }
+
+    public func streamContainerLogs(
+        containerId: String,
+        runtime: ContainerRuntimeKind?,
+        tailLines: Int,
+        timestamps: Bool
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        let safeID = try ContainerCommandBuilder.validateContainerID(containerId)
+        guard let binary = resolveContainerBinary(preferred: runtime) else {
+            throw ContainerControlError.runtimeUnavailable
+        }
+        let clampedTail = max(10, min(tailLines, 5_000))
+        var args = ["logs", "--follow", "--tail", "\(clampedTail)"]
+        if timestamps {
+            args.append("--timestamps")
+        }
+        args.append(safeID)
+        let binPath = binary.path
+
+        return AsyncThrowingStream { continuation in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: binPath)
+            proc.arguments = args
+
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            proc.standardInput = FileHandle.nullDevice
+
+            let readHandle = pipe.fileHandleForReading
+            let fd = readHandle.fileDescriptor
+            if fd >= 0 {
+                let flags = fcntl(fd, F_GETFL)
+                if flags >= 0, (flags & O_NONBLOCK) == 0 {
+                    _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+                }
+            }
+
+            final class LogPipeGuard: @unchecked Sendable {
+                private let lock = NSLock()
+                private let handle: FileHandle
+                private var isClosed = false
+
+                init(handle: FileHandle) {
+                    self.handle = handle
+                }
+
+                func readAvailable() -> Data? {
+                    lock.withLock {
+                        guard !isClosed else { return nil }
+                        let curFD = handle.fileDescriptor
+                        guard curFD >= 0 else { return nil }
+                        var buf = [UInt8](repeating: 0, count: 16_384)
+                        let n = Darwin.read(curFD, &buf, buf.count)
+                        if n > 0 {
+                            return Data(buf.prefix(n))
+                        }
+                        return nil
+                    }
+                }
+
+                func close() {
+                    lock.withLock {
+                        guard !isClosed else { return }
+                        isClosed = true
+                        handle.readabilityHandler = nil
+                        try? handle.close()
+                    }
+                }
+            }
+
+            let pipeGuard = LogPipeGuard(handle: readHandle)
+
+            readHandle.readabilityHandler = { _ in
+                if let chunk = pipeGuard.readAvailable(), !chunk.isEmpty {
+                    continuation.yield(chunk)
+                }
+            }
+
+            proc.terminationHandler = { finished in
+                pipeGuard.close()
+                if finished.terminationStatus != 0 && finished.terminationReason == .exit {
+                    continuation.finish(throwing: ContainerControlError.commandFailed("日志流已退出（状态码 \(finished.terminationStatus)）"))
+                } else {
+                    continuation.finish()
+                }
+            }
+
+            continuation.onTermination = { _ in
+                pipeGuard.close()
+                if proc.isRunning {
+                    proc.terminate()
+                    let pid = proc.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+                        if proc.isRunning {
+                            _ = kill(pid, SIGKILL)
+                        }
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+            } catch {
+                pipeGuard.close()
+                continuation.finish(throwing: ContainerControlError.commandFailed(error.localizedDescription))
+            }
+        }
+    }
+
+    private static func runAsyncProcess(
+        path: String,
+        arguments: [String],
+        timeoutSeconds: Double
+    ) async throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
+        final class CancelGuard: @unchecked Sendable {
+            private let lock = NSLock()
+            private var process: Process?
+            private var cancelled = false
+
+            func install(_ proc: Process) -> Bool {
+                lock.withLock {
+                    if cancelled { return false }
+                    process = proc
+                    return true
+                }
+            }
+
+            func clear() {
+                lock.withLock { process = nil }
+            }
+
+            func cancel() {
+                let proc: Process? = lock.withLock {
+                    cancelled = true
+                    let p = process
+                    process = nil
+                    return p
+                }
+                guard let proc, proc.isRunning else { return }
+                proc.terminate()
+                let pid = proc.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+                    if proc.isRunning {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+
+        let cancelGuard = CancelGuard()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    final class Box: @unchecked Sendable {
+                        var stdout = Data()
+                        var stderr = Data()
+                    }
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: path)
+                    proc.arguments = arguments
+                    let outPipe = Pipe()
+                    let errPipe = Pipe()
+                    proc.standardOutput = outPipe
+                    proc.standardError = errPipe
+                    proc.standardInput = FileHandle.nullDevice
+
+                    guard cancelGuard.install(proc) else {
+                        try? outPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForReading.close()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    let exited = DispatchSemaphore(value: 0)
+                    proc.terminationHandler = { _ in exited.signal() }
+
+                    do {
+                        try proc.run()
+                    } catch {
+                        cancelGuard.clear()
+                        proc.terminationHandler = nil
+                        continuation.resume(throwing: ContainerControlError.commandFailed(error.localizedDescription))
+                        return
+                    }
+
+                    let box = Box()
+                    let group = DispatchGroup()
+                    let outHandle = outPipe.fileHandleForReading
+                    let errHandle = errPipe.fileHandleForReading
+
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        box.stdout = outHandle.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        box.stderr = errHandle.readDataToEndOfFile()
+                        group.leave()
+                    }
+
+                    if exited.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+                        if proc.isRunning {
+                            proc.terminate()
+                        }
+                        if exited.wait(timeout: .now() + 0.25) == .timedOut, proc.isRunning {
+                            _ = kill(proc.processIdentifier, SIGKILL)
+                        }
+                        cancelGuard.clear()
+                        try? outHandle.close()
+                        try? errHandle.close()
+                        continuation.resume(throwing: ContainerControlError.commandFailed("容器命令执行超时"))
+                        return
+                    }
+
+                    cancelGuard.clear()
+                    _ = group.wait(timeout: .now() + 1.0)
+                    try? outHandle.close()
+                    try? errHandle.close()
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(returning: (box.stdout, box.stderr, proc.terminationStatus))
+                    }
+                }
+            }
+        } onCancel: {
+            cancelGuard.cancel()
+        }
     }
 
     // MARK: - Uptime & Low-Level Helpers

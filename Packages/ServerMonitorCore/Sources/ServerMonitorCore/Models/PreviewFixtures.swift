@@ -878,4 +878,144 @@ public enum PreviewFixtures {
     private static func clamp(_ value: Double, min lower: Double, max upper: Double) -> Double {
         Swift.min(upper, Swift.max(lower, value))
     }
+
+    // MARK: - Demo Container Inspect & Live Log Fixtures
+
+    public static func makeDemoContainerInspect(
+        for entry: ContainerEntry,
+        runtime: ContainerRuntimeKind
+    ) -> ContainerInspectInfo {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        let ports: [ContainerPortBinding] = entry.ports
+            .split(separator: ",")
+            .compactMap { part -> ContainerPortBinding? in
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                if let arrow = trimmed.range(of: "->") {
+                    let hostPart = String(trimmed[..<arrow.lowerBound])
+                    let containerPort = String(trimmed[arrow.upperBound...])
+                    if let colon = hostPart.lastIndex(of: ":") {
+                        let ip = String(hostPart[..<colon])
+                        let port = String(hostPart[hostPart.index(after: colon)...])
+                        return ContainerPortBinding(containerPort: containerPort, hostIP: ip, hostPort: port)
+                    }
+                    return ContainerPortBinding(containerPort: containerPort, hostIP: "0.0.0.0", hostPort: hostPart)
+                }
+                return ContainerPortBinding(containerPort: trimmed)
+            }
+
+        return ContainerInspectInfo(
+            id: entry.id + "9f8e7d6c5b4a3210fedcba9876543210abcdef1234567890",
+            name: entry.name,
+            image: entry.image,
+            imageId: "sha256:6a4c2f9e8d7b103a4f5e6c7d8b9a0123456789abcdef0123456789abcdef0123",
+            runtime: runtime,
+            state: entry.state,
+            statusText: entry.statusText,
+            createdAt: iso.string(from: now.addingTimeInterval(-14 * 86_400)),
+            startedAt: entry.state.isRunning ? iso.string(from: now.addingTimeInterval(-3 * 86_400)) : "",
+            finishedAt: entry.state.isRunning ? "" : iso.string(from: now.addingTimeInterval(-3600)),
+            pid: entry.state.isRunning ? 18422 : nil,
+            exitCode: entry.state.isRunning ? 0 : 137,
+            oomKilled: false,
+            restartCount: entry.state == .restarting ? 4 : 0,
+            restartPolicy: "unless-stopped",
+            platform: "linux",
+            driver: "overlay2",
+            workingDir: "/app",
+            entrypoint: ["/docker-entrypoint.sh"],
+            command: entry.image.contains("nginx") ? ["nginx", "-g", "daemon off;"] : ["run", "--port", "8080"],
+            networkMode: "app_default",
+            networks: [
+                ContainerNetworkEndpoint(
+                    name: "app_default",
+                    ipAddress: "172.20.0.14",
+                    gateway: "172.20.0.1",
+                    macAddress: "02:42:ac:14:00:0e",
+                    aliases: [entry.name]
+                )
+            ],
+            ports: ports,
+            mounts: [
+                ContainerMountInfo(type: "bind", source: "/srv/\(entry.name)/config", destination: "/etc/app/config", readOnly: true),
+                ContainerMountInfo(type: "volume", source: "\(entry.name)_data", destination: "/var/lib/app/data", readOnly: false)
+            ],
+            environment: [
+                ContainerEnvVar(key: "APP_ENV", value: "production"),
+                ContainerEnvVar(key: "LOG_LEVEL", value: "info"),
+                ContainerEnvVar(key: "TZ", value: "Asia/Shanghai"),
+                ContainerEnvVar(key: "DATABASE_URL", value: "postgres://app:s3cr3t@postgres:5432/prod"),
+                ContainerEnvVar(key: "API_TOKEN", value: "sk-demo-9876543210abcdef")
+            ],
+            labels: [
+                ContainerLabelItem(key: "com.docker.compose.project", value: "servermonitor-stack"),
+                ContainerLabelItem(key: "com.docker.compose.service", value: entry.name),
+                ContainerLabelItem(key: "org.opencontainers.image.source", value: "https://github.com/example/\(entry.name)")
+            ],
+            healthStatus: entry.healthBadge,
+            healthFailingStreak: entry.isUnhealthy ? 3 : 0,
+            healthLogs: entry.healthBadge == nil ? [] : [
+                ContainerHealthLog(
+                    start: iso.string(from: now.addingTimeInterval(-30)),
+                    end: iso.string(from: now.addingTimeInterval(-29)),
+                    exitCode: entry.isUnhealthy ? 1 : 0,
+                    output: entry.isUnhealthy ? "HTTP 503 Service Unavailable" : "OK"
+                )
+            ]
+        )
+    }
+
+    public static func makeDemoLogStream(
+        containerName: String,
+        tailLines: Int,
+        timestamps: Bool
+    ) -> AsyncThrowingStream<Data, Error> {
+        let initialCount = max(12, min(tailLines, 40))
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+                let templates = [
+                    "INFO  [\(containerName)] HTTP GET /api/v1/health 200 1.4ms",
+                    "INFO  [\(containerName)] Worker pool active=4 queued=0 p99=6.2ms",
+                    "DEBUG [\(containerName)] Cache hit ratio 98.4% (keys=14209)",
+                    "INFO  [\(containerName)] HTTP POST /api/v1/metrics/ingest 202 3.8ms",
+                    "WARN  [\(containerName)] Slow upstream query took 142ms (table=events)",
+                    "INFO  [\(containerName)] Connection pool stats idle=8 in_use=3",
+                    "ERROR [\(containerName)] Upstream dial timeout retrying attempt=1/3"
+                ]
+
+                var initialChunk = ""
+                let now = Date()
+                for idx in 0..<initialCount {
+                    let t = now.addingTimeInterval(Double(idx - initialCount) * 1.1)
+                    let msg = templates[idx % templates.count]
+                    if timestamps {
+                        initialChunk += "\(iso.string(from: t)) \(msg)\n"
+                    } else {
+                        initialChunk += "\(msg)\n"
+                    }
+                }
+                continuation.yield(Data(initialChunk.utf8))
+
+                var seq = initialCount
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(750))
+                    guard !Task.isCancelled else { break }
+                    let msg = templates[seq % templates.count] + " #\(seq)"
+                    seq += 1
+                    let line = timestamps ? "\(iso.string(from: Date())) \(msg)\n" : "\(msg)\n"
+                    continuation.yield(Data(line.utf8))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
 }

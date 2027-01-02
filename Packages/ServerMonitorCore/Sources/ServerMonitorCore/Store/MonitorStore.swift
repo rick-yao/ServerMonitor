@@ -4,6 +4,7 @@ import Observation
 /// Sidebar navigation selection in the main `NavigationSplitView`.
 public enum SidebarSelection: Hashable, Sendable {
     case overview
+    case containers
     case server(UUID)
 }
 
@@ -27,6 +28,8 @@ public final class MonitorStore {
     public var launchAtLoginError: String?
     public var managedSSHKeyInfo: ManagedSSHKeyInfo?
     public var managedSSHKeyError: String?
+    /// Tracks active lifecycle operations (`start`/`stop`/`restart`) per container to prevent duplicate triggers.
+    public var containerActionsInFlight: [ContainerReference: ContainerAction] = [:]
 
     // MARK: - Private Runtime State
 
@@ -34,6 +37,8 @@ public final class MonitorStore {
     @ObservationIgnored private var serverByID: [UUID: ServerRuntimeState] = [:]
     @ObservationIgnored private var activeSessions: [UUID: any SSHMonitoringSession] = [:]
     @ObservationIgnored private var sessionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var containerInspectCache: [ContainerReference: (info: ContainerInspectInfo, fetchedAt: Date)] = [:]
+    @ObservationIgnored private var demoContainerOverrides: [ContainerReference: ContainerState] = [:]
     @ObservationIgnored private var demoTickTask: Task<Void, Never>?
     @ObservationIgnored private var demoTickCount: Int = 450
     @ObservationIgnored private var hasBootstrapped: Bool = false
@@ -116,6 +121,190 @@ public final class MonitorStore {
 
     public var offlineCount: Int {
         servers.count - onlineCount - reconnectingCount
+    }
+
+    /// Lightweight O(servers) aggregate container totals across all connected servers.
+    /// Reads ONLY `server.latestContainers` (NEVER `latestSnapshot`), so observers experience
+    /// zero invalidations on 1s/2s CPU/network metric ticks.
+    public var containerTotals: (running: Int, stopped: Int, abnormal: Int, total: Int) {
+        var running = 0
+        var stopped = 0
+        var abnormal = 0
+        var total = 0
+        for server in servers {
+            let summary = server.latestContainers
+            guard summary.hasRuntime,
+                  summary.availability == .ok else {
+                continue
+            }
+            running &+= summary.runningCount
+            stopped &+= summary.stoppedCount
+            abnormal &+= summary.abnormalCount
+            total &+= summary.totalCount
+        }
+        return (running, stopped, abnormal, total)
+    }
+
+    /// Servers ordered identically to the sidebar (local host first, then grouped remote servers).
+    public var orderedServersForContainers: [ServerRuntimeState] {
+        var list: [ServerRuntimeState] = []
+        list.reserveCapacity(servers.count)
+        if let local = localHostServer {
+            list.append(local)
+        }
+        for section in groupedServers {
+            list.append(contentsOf: section.servers)
+        }
+        return list
+    }
+
+    public func containerInFlightAction(serverId: UUID, containerId: String) -> ContainerAction? {
+        containerActionsInFlight[ContainerReference(serverId: serverId, containerId: containerId)]
+    }
+
+    /// Executes `start`, `stop`, or `restart` on a container, immediately refreshing its row state.
+    @discardableResult
+    public func performContainerAction(
+        _ action: ContainerAction,
+        containerId: String,
+        on serverId: UUID
+    ) async -> Result<Void, Error> {
+        let ref = ContainerReference(serverId: serverId, containerId: containerId)
+        guard containerActionsInFlight[ref] == nil else {
+            return .success(())
+        }
+        guard let server = serverByID[serverId] ?? servers.first(where: { $0.id == serverId }) else {
+            return .failure(ContainerControlError.serverNotFound)
+        }
+
+        containerActionsInFlight[ref] = action
+        defer {
+            containerActionsInFlight.removeValue(forKey: ref)
+            containerInspectCache.removeValue(forKey: ref)
+        }
+
+        if settings.demoModeEnabled {
+            try? await Task.sleep(for: .milliseconds(350))
+            let newState: ContainerState = (action == .stop) ? .exited : .running
+            demoContainerOverrides[ref] = newState
+            if let existing = server.latestContainers.containers.first(where: { $0.id == containerId }) {
+                var updated = existing
+                updated.state = newState
+                updated.statusText = (newState == .running) ? "Up Less than a second" : "Exited (0) Just now"
+                if newState == .running {
+                    updated.cpuPercent = existing.cpuPercent ?? 1.2
+                    updated.memoryUsedBytes = existing.memoryUsedBytes ?? (96 * 1024 * 1024)
+                    updated.memoryLimitBytes = existing.memoryLimitBytes ?? (512 * 1024 * 1024)
+                    updated.memoryPercent = existing.memoryPercent ?? 18.7
+                } else {
+                    updated.cpuPercent = nil
+                    updated.memoryUsedBytes = nil
+                    updated.memoryLimitBytes = nil
+                    updated.memoryPercent = nil
+                }
+                server.updateSingleContainer(updated, runtime: server.latestContainers.runtime ?? .docker)
+            }
+            return .success(())
+        }
+
+        guard server.connectionState.isConnected else {
+            return .failure(ContainerControlError.serverDisconnected)
+        }
+        guard let session = activeSessions[serverId] else {
+            return .failure(ContainerControlError.sessionUnavailable)
+        }
+
+        let runtime = server.latestContainers.runtime ?? server.staticInfo?.containerRuntime
+        do {
+            let refreshed = try await session.executeContainerAction(action, containerId: containerId, runtime: runtime)
+            if let refreshed {
+                server.updateSingleContainer(refreshed, runtime: runtime)
+            } else if let existing = server.latestContainers.containers.first(where: { $0.id == containerId }) {
+                // Optimistic fallback if targeted `ps` returned empty
+                var updated = existing
+                updated.state = (action == .stop) ? .exited : .running
+                updated.statusText = (action == .stop) ? "Exited" : "Up Just now"
+                server.updateSingleContainer(updated, runtime: runtime)
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Fetches on-demand full `docker inspect` / `podman inspect` metadata with a short 15s memory cache.
+    public func inspectContainer(
+        containerId: String,
+        on serverId: UUID,
+        forceRefresh: Bool = false
+    ) async throws -> ContainerInspectInfo {
+        let ref = ContainerReference(serverId: serverId, containerId: containerId)
+        if !forceRefresh,
+           let cached = containerInspectCache[ref],
+           Date().timeIntervalSince(cached.fetchedAt) < 15.0 {
+            return cached.info
+        }
+
+        guard let server = serverByID[serverId] ?? servers.first(where: { $0.id == serverId }) else {
+            throw ContainerControlError.serverNotFound
+        }
+        let runtime = server.latestContainers.runtime ?? server.staticInfo?.containerRuntime ?? .docker
+
+        if settings.demoModeEnabled {
+            try? await Task.sleep(for: .milliseconds(120))
+            let entry = server.latestContainers.containers.first(where: { $0.id == containerId })
+                ?? ContainerEntry(id: containerId, name: containerId, image: "alpine:latest", state: .running, statusText: "Up")
+            let info = PreviewFixtures.makeDemoContainerInspect(for: entry, runtime: runtime)
+            containerInspectCache[ref] = (info, Date())
+            return info
+        }
+
+        guard server.connectionState.isConnected else {
+            throw ContainerControlError.serverDisconnected
+        }
+        guard let session = activeSessions[serverId] else {
+            throw ContainerControlError.sessionUnavailable
+        }
+
+        let info = try await session.inspectContainer(containerId: containerId, runtime: runtime)
+        containerInspectCache[ref] = (info, Date())
+        return info
+    }
+
+    /// Opens an on-demand live log stream (`docker/podman logs --follow`) multiplexed over the server's session.
+    public func streamContainerLogs(
+        containerId: String,
+        on serverId: UUID,
+        tailLines: Int = 200,
+        timestamps: Bool = true
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        guard let server = serverByID[serverId] ?? servers.first(where: { $0.id == serverId }) else {
+            throw ContainerControlError.serverNotFound
+        }
+
+        if settings.demoModeEnabled {
+            let name = server.latestContainers.containers.first(where: { $0.id == containerId })?.name ?? containerId
+            return PreviewFixtures.makeDemoLogStream(
+                containerName: name,
+                tailLines: tailLines,
+                timestamps: timestamps
+            )
+        }
+
+        guard server.connectionState.isConnected else {
+            throw ContainerControlError.serverDisconnected
+        }
+        guard let session = activeSessions[serverId] else {
+            throw ContainerControlError.sessionUnavailable
+        }
+
+        let runtime = server.latestContainers.runtime ?? server.staticInfo?.containerRuntime
+        return try await session.streamContainerLogs(
+            containerId: containerId,
+            runtime: runtime,
+            tailLines: tailLines,
+            timestamps: timestamps
+        )
     }
 
     /// Explicitly pinned server (strictly at most one).
@@ -1043,6 +1232,10 @@ public final class MonitorStore {
                 server.staticInfo = info
             }
             if let snap = item.latestSnapshot {
+                if server.latestContainers != snap.containers {
+                    server.latestContainers = snap.containers
+                    server.containersRevision &+= 1
+                }
                 server.latestSnapshot = snap
                 server.lastUpdated = snap.timestamp
             }
@@ -1130,13 +1323,28 @@ public final class MonitorStore {
         demoTickCount += 1
         let now = Date()
         for server in servers where server.connectionState.isConnected {
-            let snapshot: MetricSnapshot
+            var snapshot: MetricSnapshot
             if server.config.isLocalHost {
                 snapshot = PreviewFixtures.makeLocalMacSnapshot(at: now, tick: demoTickCount)
             } else if server.id == PreviewFixtures.ubuntuServerID {
                 snapshot = PreviewFixtures.makeUbuntuSnapshot(at: now, tick: demoTickCount)
             } else {
                 snapshot = PreviewFixtures.makeDebianSnapshot(at: now, tick: demoTickCount)
+            }
+            if !demoContainerOverrides.isEmpty && !snapshot.containers.containers.isEmpty {
+                for idx in snapshot.containers.containers.indices {
+                    let cId = snapshot.containers.containers[idx].id
+                    if let overrideState = demoContainerOverrides[ContainerReference(serverId: server.id, containerId: cId)] {
+                        snapshot.containers.containers[idx].state = overrideState
+                        if !overrideState.isRunning {
+                            snapshot.containers.containers[idx].statusText = "Exited (0)"
+                            snapshot.containers.containers[idx].cpuPercent = nil
+                            snapshot.containers.containers[idx].memoryUsedBytes = nil
+                            snapshot.containers.containers[idx].memoryLimitBytes = nil
+                            snapshot.containers.containers[idx].memoryPercent = nil
+                        }
+                    }
+                }
             }
             server.applySnapshot(
                 snapshot,

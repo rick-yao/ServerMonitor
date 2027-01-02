@@ -678,4 +678,207 @@ struct ServerMonitorCoreTests {
         #expect(vmParsed.point.cpuTempCelsius == nil)
     }
     #endif
+
+    @Test("ContainerCommandBuilder validates container IDs against shell injection and parses PS rows")
+    func containerCommandBuilderSecurityContract() throws {
+        // Valid container IDs and names
+        #expect(try ContainerCommandBuilder.validateContainerID("a1b2c3d4e5f6") == "a1b2c3d4e5f6")
+        #expect(try ContainerCommandBuilder.validateContainerID("nginx_proxy-1.prod") == "nginx_proxy-1.prod")
+
+        // Injection payloads must be rejected
+        for malicious in ["", "-rf", "abc; rm -rf /", "abc$(whoami)", "abc`id`", "abc | cat", "abc def", "../etc/passwd"] {
+            #expect(throws: ContainerControlError.self) {
+                _ = try ContainerCommandBuilder.validateContainerID(malicious)
+            }
+        }
+
+        let cmd = try ContainerCommandBuilder.makeActionAndRefreshCommand(
+            runtime: .docker,
+            action: .restart,
+            containerId: "a1b2c3d4e5f6"
+        )
+        #expect(cmd.contains("\"$RT\" restart 'a1b2c3d4e5f6'"))
+        #expect(cmd.contains("ps -a --filter \"id=a1b2c3d4e5f6\""))
+
+        let logCmd = try ContainerCommandBuilder.makeLogsCommand(
+            runtime: .podman,
+            containerId: "a1b2c3d4e5f6",
+            tailLines: 200,
+            timestamps: true
+        )
+        #expect(logCmd.contains("exec \"$RT\" logs --follow --tail 200 --timestamps 'a1b2c3d4e5f6' 2>&1"))
+
+        let psLine = "a1b2c3d4e5f67890\t/api-gateway\tnginx:1.27\trunning\tUp 2 minutes (healthy)\t0.0.0.0:443->443/tcp"
+        let parsed = ContainerCommandBuilder.parseSinglePSRow(psLine)
+        #expect(parsed?.id == "a1b2c3d4e5f6")
+        #expect(parsed?.name == "api-gateway")
+        #expect(parsed?.state == .running)
+        #expect(parsed?.healthBadge == "healthy")
+        #expect(parsed?.compactPorts == "443→443/tcp")
+
+        // Stop & restart require confirmation; start does not
+        #expect(ContainerAction.start.requiresConfirmation == false)
+        #expect(ContainerAction.stop.requiresConfirmation == true)
+        #expect(ContainerAction.restart.requiresConfirmation == true)
+    }
+
+    @Test("ContainerInspectInfo parses Docker inspect JSON with ports, mounts, networks, secrets, and health logs")
+    func containerInspectJSONContract() throws {
+        let json = """
+        [
+          {
+            "Id": "9f8e7d6c5b4a3210fedcba9876543210abcdef1234567890",
+            "Created": "2027-01-01T10:00:00.123456Z",
+            "Name": "/prod-postgres",
+            "RestartCount": 2,
+            "Driver": "overlay2",
+            "Platform": "linux",
+            "State": {
+              "Status": "running",
+              "Pid": 4219,
+              "ExitCode": 0,
+              "OOMKilled": false,
+              "StartedAt": "2027-01-02T08:00:00Z",
+              "FinishedAt": "0001-01-01T00:00:00Z",
+              "Health": {
+                "Status": "healthy",
+                "FailingStreak": 0,
+                "Log": [
+                  {
+                    "Start": "2027-01-02T12:00:00Z",
+                    "End": "2027-01-02T12:00:01Z",
+                    "ExitCode": 0,
+                    "Output": "accepting connections"
+                  }
+                ]
+              }
+            },
+            "HostConfig": {
+              "NetworkMode": "backend_net",
+              "RestartPolicy": { "Name": "unless-stopped", "MaximumRetryCount": 0 }
+            },
+            "Config": {
+              "Image": "postgres:16-alpine",
+              "WorkingDir": "/var/lib/postgresql",
+              "Entrypoint": ["docker-entrypoint.sh"],
+              "Cmd": ["postgres"],
+              "Env": ["POSTGRES_USER=app", "POSTGRES_PASSWORD=topsecret", "TZ=UTC"],
+              "Labels": {
+                "com.docker.compose.project": "core-db",
+                "com.docker.compose.service": "postgres"
+              }
+            },
+            "Mounts": [
+              { "Type": "volume", "Source": "/var/lib/docker/volumes/pgdata", "Destination": "/var/lib/postgresql/data", "RW": true }
+            ],
+            "NetworkSettings": {
+              "Ports": {
+                "5432/tcp": [{ "HostIp": "127.0.0.1", "HostPort": "5432" }]
+              },
+              "Networks": {
+                "backend_net": { "IPAddress": "172.18.0.5", "Gateway": "172.18.0.1", "MacAddress": "02:42:ac:12:00:05" }
+              }
+            }
+          }
+        ]
+        """
+        let info = try ContainerInspectInfo.parseInspectJSON(Data(json.utf8), runtime: .docker)
+        #expect(info.shortId == "9f8e7d6c5b4a")
+        #expect(info.name == "prod-postgres")
+        #expect(info.image == "postgres:16-alpine")
+        #expect(info.pid == 4219)
+        #expect(info.restartCount == 2)
+        #expect(info.restartPolicy == "unless-stopped")
+        #expect(info.finishedAt.isEmpty)
+        #expect(info.composeProject == "core-db")
+        #expect(info.composeService == "postgres")
+        #expect(info.ports.first?.displayString == "127.0.0.1:5432 → 5432/tcp")
+        #expect(info.networks.first?.ipAddress == "172.18.0.5")
+        #expect(info.mounts.first?.readOnly == false)
+        #expect(info.healthStatus == "healthy")
+        #expect(info.healthLogs.count == 1)
+
+        let passEnv = info.environment.first(where: { $0.key == "POSTGRES_PASSWORD" })
+        let tzEnv = info.environment.first(where: { $0.key == "TZ" })
+        #expect(passEnv?.isSensitive == true)
+        #expect(tzEnv?.isSensitive == false)
+    }
+
+    @Test("ContainerLogFramer & ContainerLogStreamCoordinator strip ANSI, parse timestamps, coalesce bursts, and bound memory")
+    func containerLogEnginePerformanceContract() async {
+        var framer = ContainerLogFramer()
+        let raw = "2027-01-02T12:34:56.789123Z \u{1B}[31mERROR\u{1B}[0m db connection lost\r\n2027-01-02T12:34:57.100Z WARN slow query\n"
+        // Feed split across arbitrary 5-byte chunks
+        let bytes = Array(raw.utf8)
+        var parsed: [ContainerLogLine] = []
+        for idx in stride(from: 0, to: bytes.count, by: 5) {
+            let chunk = Data(bytes[idx..<min(bytes.count, idx + 5)])
+            parsed.append(contentsOf: framer.append(chunk))
+        }
+        #expect(parsed.count == 2)
+        #expect(parsed[0].shortTimestamp == "12:34:56.789")
+        #expect(parsed[0].message == "ERROR db connection lost")
+        #expect(parsed[0].level == .error)
+        #expect(parsed[1].level == .warning)
+
+        // Bounded ring-buffer & coalescing stress test (5,000 lines into 200-line ring buffer)
+        let coordinator = ContainerLogStreamCoordinator(capacity: 200, coalesceMilliseconds: 50)
+        var flood = ""
+        flood.reserveCapacity(180_000)
+        for i in 0..<5_000 {
+            flood += "2027-01-02T12:00:00.000Z INFO burst log line #\(i)\n"
+        }
+        let batch = await coordinator.ingest(Data(flood.utf8), forceEmit: true)
+        #expect(batch?.lines.count == 200)
+        #expect(batch?.totalReceivedCount == 5_000)
+        #expect(batch?.droppedCount == 4_800)
+        #expect(batch?.lines.last?.message.contains("#4999") == true)
+
+        let matched = await coordinator.filteredLines(matching: "#499")
+        #expect(matched.count == 10) // #4990..#4999
+    }
+
+    @Test("ServerRuntimeState containersRevision isolates Containers tab from 1s CPU/network ticks")
+    @MainActor
+    func containersRevisionIsolationContract() async throws {
+        let defaults = UserDefaults(suiteName: "core.container.revision.\(UUID().uuidString)")!
+        let settings = AppSettings(defaults: defaults, launchArguments: ["--demo"])
+        let store = MonitorStore(services: .stub, settings: settings)
+        store.bootstrap()
+
+        guard let server = store.servers.first(where: { $0.latestSnapshot?.containers.containers.isEmpty == false }),
+              let firstSnap = server.latestSnapshot,
+              let firstContainer = firstSnap.containers.containers.first else {
+            Issue.record("Demo server with containers should exist")
+            return
+        }
+
+        let revBefore = server.containersRevision
+        // Applying a new metric tick with identical containers must NOT bump containersRevision
+        var sameContainersSnap = firstSnap
+        sameContainersSnap.timestamp = Date().addingTimeInterval(1)
+        sameContainersSnap.cpu.totalPercent += 5.0
+        server.applySnapshot(sameContainersSnap)
+        #expect(server.containersRevision == revBefore)
+
+        // Performing a demo container action MUST bump containersRevision immediately
+        let action: ContainerAction = firstContainer.state.isRunning ? .stop : .start
+        let result = await store.performContainerAction(action, containerId: firstContainer.id, on: server.id)
+        if case .failure(let err) = result {
+            Issue.record("Demo container action failed: \(err)")
+        }
+        #expect(server.containersRevision == revBefore + 1)
+
+        // Demo inspect & log stream
+        let inspect = try await store.inspectContainer(containerId: firstContainer.id, on: server.id)
+        #expect(inspect.name == firstContainer.name)
+
+        let logStream = try await store.streamContainerLogs(containerId: firstContainer.id, on: server.id, tailLines: 20, timestamps: true)
+        var gotBytes = 0
+        for try await chunk in logStream {
+            gotBytes += chunk.count
+            break
+        }
+        #expect(gotBytes > 0)
+    }
 }

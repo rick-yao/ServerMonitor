@@ -1,7 +1,7 @@
 import ServerMonitorCore
 import UIKit
 
-/// Root 3-Tab controller: 服务器 / SSH 密钥 / 设置.
+/// Root 4-Tab controller: 服务器 / 容器 / SSH 密钥 / 设置.
 /// Uses native iOS 26/27 `updateProperties()` Observation tracking for global TOFU host-key alerts & errors.
 final class MainTabBarController: UITabBarController {
     private let container: AppContainer
@@ -60,6 +60,15 @@ final class MainTabBarController: UITabBarController {
             selectedImage: UIImage(systemName: "server.rack")
         )
 
+        let containersVC = ContainerListViewController(container: container)
+        let containersNav = UINavigationController(rootViewController: containersVC)
+        containersNav.navigationBar.prefersLargeTitles = true
+        containersNav.tabBarItem = UITabBarItem(
+            title: "容器",
+            image: UIImage(systemName: "shippingbox"),
+            selectedImage: UIImage(systemName: "shippingbox.fill")
+        )
+
         let sshKeyVC = SSHKeyViewController(container: container)
         let sshKeyNav = UINavigationController(rootViewController: sshKeyVC)
         sshKeyNav.navigationBar.prefersLargeTitles = true
@@ -78,7 +87,7 @@ final class MainTabBarController: UITabBarController {
             selectedImage: UIImage(systemName: "gearshape.fill")
         )
 
-        viewControllers = [serversNav, sshKeyNav, settingsNav]
+        viewControllers = [serversNav, containersNav, sshKeyNav, settingsNav]
     }
 
     private func presentGlobalError(_ message: String) {

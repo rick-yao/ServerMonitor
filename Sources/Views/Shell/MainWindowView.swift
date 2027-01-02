@@ -197,6 +197,16 @@ struct MainWindowView<DetailContent: View>: View {
                             store.selectSidebarItem(.overview)
                         }
                     )
+
+                containersRow
+                    .tag(SidebarSelection.containers)
+                    .contentShape(Rectangle())
+                    .pointingHandCursor()
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            store.selectSidebarItem(.containers)
+                        }
+                    )
             }
 
             if let local = filteredLocalHost {
@@ -312,6 +322,25 @@ struct MainWindowView<DetailContent: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var containersRow: some View {
+        let totals = store.containerTotals
+        return HStack(spacing: 8) {
+            Image(systemName: "shippingbox")
+                .foregroundStyle(.tint)
+            Text("容器")
+                .font(.system(size: 14.5, weight: .medium))
+            Spacer()
+            Text("\(totals.running)/\(totals.total)")
+                .font(AppTypography.pillValue)
+                .foregroundStyle(totals.abnormal > 0 ? Color.orange : (totals.running > 0 ? .primary : .secondary))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(.quaternary.opacity(0.8), in: Capsule())
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func groupExpandedBinding(for group: String) -> Binding<Bool> {
         Binding(
             get: { !collapsedGroups.contains(group) },
@@ -359,6 +388,8 @@ struct MainWindowView<DetailContent: View>: View {
         switch store.selectedSidebarItem {
         case .overview:
             OverviewWallView(store: store)
+        case .containers:
+            ContainersTabView(store: store)
         case .server(let id):
             if let runtime = store.servers.first(where: { $0.id == id }) {
                 detailContent(runtime)

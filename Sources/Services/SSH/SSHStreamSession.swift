@@ -3,6 +3,12 @@ import Foundation
 
 // MARK: - SSH Command Builder (macOS /usr/bin/ssh)
 
+enum SSHControlMasterMode: Sendable {
+    case none
+    case master(socketPath: String)
+    case slave(socketPath: String)
+}
+
 /// Pure helpers for constructing `/usr/bin/ssh` CLI arguments.
 enum SSHCommandBuilder {
     static func expandTilde(_ path: String, homeDirectoryPath: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {
@@ -18,9 +24,24 @@ enum SSHCommandBuilder {
         return path
     }
 
+    /// Generates a short, private Unix domain socket path (< 96 bytes for macOS `sockaddr_un.sun_path`).
+    static func makeControlSocketPath(serverId: UUID) -> String {
+        let shortId = serverId.uuidString.replacingOccurrences(of: "-", with: "").prefix(10)
+        let pid = getpid()
+        let filename = "sm-\(pid)-\(shortId).sock"
+        let tmpDir = NSTemporaryDirectory()
+        let candidate = (tmpDir as NSString).appendingPathComponent(filename)
+        if candidate.utf8.count < 96 {
+            return candidate
+        }
+        return "/tmp/sm-\(getuid())-\(pid)-\(shortId).sock"
+    }
+
     static func buildArguments(
         for config: ServerConfig,
         managedKeyPath: String? = nil,
+        controlMasterMode: SSHControlMasterMode = .none,
+        remoteCommand: String = "sh -s",
         homeDirectoryPath: String = FileManager.default.homeDirectoryForCurrentUser.path
     ) -> [String] {
         var args: [String] = [
@@ -32,6 +53,24 @@ enum SSHCommandBuilder {
             "-o", "LogLevel=ERROR"
         ]
 
+        switch controlMasterMode {
+        case .none:
+            break
+        case .master(let socketPath):
+            args.append(contentsOf: [
+                "-o", "ControlMaster=auto",
+                "-o", "ControlPath=\(socketPath)",
+                "-o", "ControlPersist=no"
+            ])
+        case .slave(let socketPath):
+            args.append(contentsOf: [
+                "-o", "ControlMaster=no",
+                "-o", "ControlPath=\(socketPath)",
+                "-o", "ControlPersist=no",
+                "-o", "BatchMode=yes"
+            ])
+        }
+
         let trimmedAlias = config.sshConfigAlias?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,7 +79,11 @@ enum SSHCommandBuilder {
         let target: String
         switch config.authMethod {
         case .sshConfig:
-            args.append(contentsOf: ["-o", "BatchMode=yes"])
+            if case .slave = controlMasterMode {
+                // BatchMode=yes already added
+            } else {
+                args.append(contentsOf: ["-o", "BatchMode=yes"])
+            }
             if !trimmedAlias.isEmpty {
                 target = trimmedAlias
             } else {
@@ -55,7 +98,11 @@ enum SSHCommandBuilder {
             if !expanded.isEmpty {
                 args.append(contentsOf: ["-i", expanded])
             }
-            args.append(contentsOf: ["-o", "BatchMode=yes"])
+            if case .slave = controlMasterMode {
+                // BatchMode=yes already added
+            } else {
+                args.append(contentsOf: ["-o", "BatchMode=yes"])
+            }
             let destinationHost = trimmedHost.isEmpty ? trimmedAlias : trimmedHost
             target = trimmedUser.isEmpty ? destinationHost : "\(trimmedUser)@\(destinationHost)"
 
@@ -63,17 +110,25 @@ enum SSHCommandBuilder {
             if let managedKeyPath, !managedKeyPath.isEmpty {
                 args.append(contentsOf: ["-i", managedKeyPath, "-o", "IdentitiesOnly=yes"])
             }
-            args.append(contentsOf: ["-o", "BatchMode=yes"])
+            if case .slave = controlMasterMode {
+                // BatchMode=yes already added
+            } else {
+                args.append(contentsOf: ["-o", "BatchMode=yes"])
+            }
             let destinationHost = trimmedHost.isEmpty ? trimmedAlias : trimmedHost
             target = trimmedUser.isEmpty ? destinationHost : "\(trimmedUser)@\(destinationHost)"
 
         case .password:
-            args.append(contentsOf: [
-                "-o", "BatchMode=no",
-                "-o", "NumberOfPasswordPrompts=1",
-                "-o", "PreferredAuthentications=password,keyboard-interactive",
-                "-o", "PubkeyAuthentication=no"
-            ])
+            if case .slave = controlMasterMode {
+                // Reusing existing ControlMaster socket — no password prompt needed
+            } else {
+                args.append(contentsOf: [
+                    "-o", "BatchMode=no",
+                    "-o", "NumberOfPasswordPrompts=1",
+                    "-o", "PreferredAuthentications=password,keyboard-interactive",
+                    "-o", "PubkeyAuthentication=no"
+                ])
+            }
             let destinationHost = trimmedHost.isEmpty ? trimmedAlias : trimmedHost
             target = trimmedUser.isEmpty ? destinationHost : "\(trimmedUser)@\(destinationHost)"
         }
@@ -87,7 +142,7 @@ enum SSHCommandBuilder {
         }
 
         args.append(target)
-        args.append("sh -s")
+        args.append(remoteCommand)
         return args
     }
 
@@ -411,6 +466,10 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
     let serverId: UUID
     let events: AsyncStream<SSHSessionEvent>
 
+    private let config: ServerConfig
+    private let keychainStore: any KeychainStoring
+    private let managedKeyManager: any ManagedSSHKeyManaging
+    private let controlSocketPath: String
     private let processBox = ActiveProcessBox()
     private let continuation: AsyncStream<SSHSessionEvent>.Continuation
     private let controller: SessionController
@@ -427,6 +486,10 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
         includeVirtualNetwork: @escaping @Sendable () -> Bool = { false }
     ) {
         self.serverId = config.id
+        self.config = config
+        self.keychainStore = keychainStore
+        self.managedKeyManager = managedKeyManager
+        self.controlSocketPath = SSHCommandBuilder.makeControlSocketPath(serverId: config.id)
         var capturedContinuation: AsyncStream<SSHSessionEvent>.Continuation!
         self.events = AsyncStream { continuation in
             capturedContinuation = continuation
@@ -442,6 +505,7 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
             hostKeyVerifier: hostKeyVerifier,
             managedKeyManager: managedKeyManager,
             includeVirtualNetwork: includeVirtualNetwork,
+            controlSocketPath: self.controlSocketPath,
             processBox: self.processBox,
             continuation: capturedContinuation
         )
@@ -449,6 +513,7 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
 
     deinit {
         processBox.terminateSynchronously(waitForSigkill: false)
+        unlink(controlSocketPath)
         continuation.finish()
         let controller = self.controller
         Task {
@@ -462,6 +527,7 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
 
     func stop() async {
         await controller.stop()
+        unlink(controlSocketPath)
     }
 
     /// Synchronously kills any running `/usr/bin/ssh` child process, unlinks any ephemeral
@@ -469,6 +535,7 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
     /// Intended for `NSApplicationDelegate.applicationWillTerminate`.
     func terminateImmediately() {
         processBox.terminateSynchronously(waitForSigkill: true)
+        unlink(controlSocketPath)
         continuation.finish()
         let controller = self.controller
         Task {
@@ -486,10 +553,358 @@ final class SSHStreamSession: SSHMonitoringSession, @unchecked Sendable {
 
     func pause() async {
         await controller.pause()
+        unlink(controlSocketPath)
     }
 
     func resume() async {
         await controller.resume()
+    }
+
+    // MARK: - Multiplexed Container Control, Inspect & Live Logs
+
+    func executeContainerAction(
+        _ action: ContainerAction,
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerEntry? {
+        let script = try ContainerCommandBuilder.makeActionAndRefreshCommand(
+            runtime: runtime,
+            action: action,
+            containerId: containerId
+        )
+        let result = try await runMultiplexedScript(script, timeoutSeconds: 30.0)
+        guard result.exitCode == 0 else {
+            let errText = String(decoding: result.stderr, as: UTF8.self)
+            throw ContainerControlError.commandFailed(errText)
+        }
+        let outText = String(decoding: result.stdout, as: UTF8.self)
+        return ContainerCommandBuilder.parseSinglePSRow(outText)
+    }
+
+    func inspectContainer(
+        containerId: String,
+        runtime: ContainerRuntimeKind?
+    ) async throws -> ContainerInspectInfo {
+        let script = try ContainerCommandBuilder.makeInspectCommand(
+            runtime: runtime,
+            containerId: containerId
+        )
+        let result = try await runMultiplexedScript(script, timeoutSeconds: 15.0)
+        guard result.exitCode == 0 else {
+            let errText = String(decoding: result.stderr, as: UTF8.self)
+            throw ContainerControlError.commandFailed(errText)
+        }
+        return try ContainerInspectInfo.parseInspectJSON(result.stdout, runtime: runtime ?? .docker)
+    }
+
+    func streamContainerLogs(
+        containerId: String,
+        runtime: ContainerRuntimeKind?,
+        tailLines: Int,
+        timestamps: Bool
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        let script = try ContainerCommandBuilder.makeLogsCommand(
+            runtime: runtime,
+            containerId: containerId,
+            tailLines: tailLines,
+            timestamps: timestamps
+        )
+        let useControlSocket = FileManager.default.fileExists(atPath: controlSocketPath)
+        let (args, askPassHelper) = try prepareSSHInvocation(useControlSocket: useControlSocket)
+
+        return AsyncThrowingStream { continuation in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            proc.arguments = args
+            if let askPassHelper {
+                proc.environment = askPassHelper.makeEnvironment()
+            }
+
+            let stdinPipe = Pipe()
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            proc.standardInput = stdinPipe
+            proc.standardOutput = stdoutPipe
+            proc.standardError = stderrPipe
+
+            let stdoutReader = NonBlockingPipeReader(handle: stdoutPipe.fileHandleForReading)
+            let stderrReader = NonBlockingPipeReader(handle: stderrPipe.fileHandleForReading)
+            let stderrCollector = BoundedStderrCollector(limitBytes: 8 * 1024)
+
+            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+                switch stdoutReader.readAvailable() {
+                case .data(let chunk):
+                    askPassHelper?.cleanup()
+                    continuation.yield(chunk)
+                case .wouldBlock:
+                    break
+                case .eofOrClosed:
+                    handle.readabilityHandler = nil
+                }
+            }
+
+            stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                switch stderrReader.readAvailable() {
+                case .data(let chunk):
+                    stderrCollector.append(chunk)
+                case .wouldBlock:
+                    break
+                case .eofOrClosed:
+                    handle.readabilityHandler = nil
+                }
+            }
+
+            proc.terminationHandler = { finished in
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                let trailing = stdoutReader.drainRemaining()
+                if !trailing.isEmpty {
+                    continuation.yield(trailing)
+                }
+                let trailingErr = stderrReader.drainRemaining()
+                if !trailingErr.isEmpty {
+                    stderrCollector.append(trailingErr)
+                }
+                stdoutReader.close()
+                stderrReader.close()
+                try? stdinPipe.fileHandleForWriting.close()
+                askPassHelper?.cleanup()
+
+                if finished.terminationStatus != 0 && finished.terminationReason == .exit {
+                    let msg = stderrCollector.string().trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !msg.isEmpty {
+                        continuation.finish(throwing: ContainerControlError.commandFailed(msg))
+                        return
+                    }
+                }
+                continuation.finish()
+            }
+
+            continuation.onTermination = { _ in
+                stdoutReader.close()
+                stderrReader.close()
+                try? stdinPipe.fileHandleForWriting.close()
+                askPassHelper?.cleanup()
+                if proc.isRunning {
+                    proc.terminate()
+                    let pid = proc.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+                        if proc.isRunning {
+                            _ = kill(pid, SIGKILL)
+                        }
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+                let payload = Data((script + "\n").utf8)
+                let writeHandle = stdinPipe.fileHandleForWriting
+                DispatchQueue.global(qos: .utility).async {
+                    try? writeHandle.write(contentsOf: payload)
+                    try? writeHandle.close()
+                }
+            } catch {
+                stdoutReader.close()
+                stderrReader.close()
+                try? stdinPipe.fileHandleForWriting.close()
+                askPassHelper?.cleanup()
+                continuation.finish(throwing: ContainerControlError.commandFailed(error.localizedDescription))
+            }
+        }
+    }
+
+    private func prepareSSHInvocation(useControlSocket: Bool) throws -> (arguments: [String], askPass: AskPassHelper?) {
+        var managedKeyPath: String?
+        if case .managedKey = config.authMethod {
+            managedKeyPath = try managedKeyManager.materializePrivateKeyFile()
+        }
+
+        if useControlSocket {
+            let args = SSHCommandBuilder.buildArguments(
+                for: config,
+                managedKeyPath: managedKeyPath,
+                controlMasterMode: .slave(socketPath: controlSocketPath)
+            )
+            return (args, nil)
+        }
+
+        var askPass: AskPassHelper?
+        if case .password = config.authMethod {
+            if let password = try keychainStore.loadPassword(for: config.id), !password.isEmpty {
+                askPass = try AskPassHelper(password: password)
+            }
+        }
+        let args = SSHCommandBuilder.buildArguments(
+            for: config,
+            managedKeyPath: managedKeyPath,
+            controlMasterMode: .none
+        )
+        return (args, askPass)
+    }
+
+    private func runMultiplexedScript(
+        _ script: String,
+        timeoutSeconds: Double
+    ) async throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
+        let hasSocket = FileManager.default.fileExists(atPath: controlSocketPath)
+        if hasSocket {
+            let (slaveArgs, _) = try prepareSSHInvocation(useControlSocket: true)
+            let result = try await Self.runOneShotSSH(
+                arguments: slaveArgs,
+                environment: nil,
+                script: script,
+                timeoutSeconds: timeoutSeconds
+            )
+            // Exit 255 indicates SSH transport/mux failure (e.g. remote MaxSessions 1); seamlessly fall back to direct ssh.
+            if result.exitCode != 255 {
+                return result
+            }
+        }
+
+        let (directArgs, askPass) = try prepareSSHInvocation(useControlSocket: false)
+        defer { askPass?.cleanup() }
+        return try await Self.runOneShotSSH(
+            arguments: directArgs,
+            environment: askPass?.makeEnvironment(),
+            script: script,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    private static func runOneShotSSH(
+        arguments: [String],
+        environment: [String: String]?,
+        script: String,
+        timeoutSeconds: Double
+    ) async throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
+        final class ProcessCancelGuard: @unchecked Sendable {
+            private let lock = NSLock()
+            private var process: Process?
+            private var cancelled = false
+
+            func install(_ proc: Process) -> Bool {
+                lock.withLock {
+                    if cancelled { return false }
+                    process = proc
+                    return true
+                }
+            }
+
+            func clear() {
+                lock.withLock { process = nil }
+            }
+
+            func cancel() {
+                let proc: Process? = lock.withLock {
+                    cancelled = true
+                    let p = process
+                    process = nil
+                    return p
+                }
+                guard let proc, proc.isRunning else { return }
+                proc.terminate()
+                let pid = proc.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+                    if proc.isRunning {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+
+        let cancelGuard = ProcessCancelGuard()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    final class Box: @unchecked Sendable {
+                        var stdout = Data()
+                        var stderr = Data()
+                    }
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                    proc.arguments = arguments
+                    if let environment {
+                        proc.environment = environment
+                    }
+                    let stdinPipe = Pipe()
+                    let outPipe = Pipe()
+                    let errPipe = Pipe()
+                    proc.standardInput = stdinPipe
+                    proc.standardOutput = outPipe
+                    proc.standardError = errPipe
+
+                    guard cancelGuard.install(proc) else {
+                        try? stdinPipe.fileHandleForWriting.close()
+                        try? outPipe.fileHandleForReading.close()
+                        try? errPipe.fileHandleForReading.close()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    let exited = DispatchSemaphore(value: 0)
+                    proc.terminationHandler = { _ in exited.signal() }
+
+                    do {
+                        try proc.run()
+                    } catch {
+                        cancelGuard.clear()
+                        proc.terminationHandler = nil
+                        continuation.resume(throwing: ContainerControlError.commandFailed(error.localizedDescription))
+                        return
+                    }
+
+                    let payload = Data((script + "\n").utf8)
+                    let inHandle = stdinPipe.fileHandleForWriting
+                    DispatchQueue.global(qos: .utility).async {
+                        try? inHandle.write(contentsOf: payload)
+                        try? inHandle.close()
+                    }
+
+                    let box = Box()
+                    let group = DispatchGroup()
+                    let outHandle = outPipe.fileHandleForReading
+                    let errHandle = errPipe.fileHandleForReading
+
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        box.stdout = outHandle.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        box.stderr = errHandle.readDataToEndOfFile()
+                        group.leave()
+                    }
+
+                    if exited.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+                        if proc.isRunning {
+                            proc.terminate()
+                        }
+                        if exited.wait(timeout: .now() + 0.25) == .timedOut, proc.isRunning {
+                            _ = kill(proc.processIdentifier, SIGKILL)
+                        }
+                        cancelGuard.clear()
+                        try? outHandle.close()
+                        try? errHandle.close()
+                        continuation.resume(throwing: ContainerControlError.commandFailed("远程容器命令执行超时"))
+                        return
+                    }
+
+                    cancelGuard.clear()
+                    _ = group.wait(timeout: .now() + 1.0)
+                    try? outHandle.close()
+                    try? errHandle.close()
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(returning: (box.stdout, box.stderr, proc.terminationStatus))
+                    }
+                }
+            }
+        } onCancel: {
+            cancelGuard.cancel()
+        }
     }
 }
 
@@ -516,6 +931,7 @@ private actor SessionController {
     private let hostKeyVerifier: any HostKeyVerifying
     private let managedKeyManager: any ManagedSSHKeyManaging
     private let includeVirtualNetwork: @Sendable () -> Bool
+    private let controlSocketPath: String
     private let processBox: ActiveProcessBox
     private let continuation: AsyncStream<SSHSessionEvent>.Continuation
 
@@ -539,6 +955,7 @@ private actor SessionController {
         hostKeyVerifier: any HostKeyVerifying,
         managedKeyManager: any ManagedSSHKeyManaging,
         includeVirtualNetwork: @escaping @Sendable () -> Bool,
+        controlSocketPath: String,
         processBox: ActiveProcessBox,
         continuation: AsyncStream<SSHSessionEvent>.Continuation
     ) {
@@ -551,6 +968,7 @@ private actor SessionController {
         self.hostKeyVerifier = hostKeyVerifier
         self.managedKeyManager = managedKeyManager
         self.includeVirtualNetwork = includeVirtualNetwork
+        self.controlSocketPath = controlSocketPath
         self.processBox = processBox
         self.continuation = continuation
     }
@@ -797,10 +1215,15 @@ private actor SessionController {
         )
         await metricsParser.resetState()
 
-        // 5. Launch `/usr/bin/ssh` with non-blocking pipes.
+        // 5. Launch `/usr/bin/ssh` with ControlMaster multiplexing and non-blocking pipes.
+        unlink(controlSocketPath)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = SSHCommandBuilder.buildArguments(for: config, managedKeyPath: managedKeyPath)
+        process.arguments = SSHCommandBuilder.buildArguments(
+            for: config,
+            managedKeyPath: managedKeyPath,
+            controlMasterMode: .master(socketPath: controlSocketPath)
+        )
         if let askPassHelper {
             process.environment = askPassHelper.makeEnvironment()
         }

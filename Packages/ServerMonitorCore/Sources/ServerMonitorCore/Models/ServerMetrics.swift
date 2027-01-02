@@ -1112,6 +1112,12 @@ public final class ServerRuntimeState: Identifiable {
     public var history: RingBuffer<TimeSeriesPoint>
     public var lastUpdated: Date?
     public var isVisibleInDetail: Bool
+    /// Dedicated container snapshot updated ONLY when container state/stats actually change (~6–10s).
+    /// Reading `latestContainers` (instead of `latestSnapshot?.containers`) completely isolates
+    /// the Containers tab & detail views from 1s/2s CPU/network metric ticks!
+    public var latestContainers: ContainerSummary = .unavailable
+    /// Monotonically incremented ONLY when `latestContainers` actually changes.
+    public var containersRevision: UInt64 = 0
 
     public init(
         config: ServerConfig,
@@ -1130,18 +1136,72 @@ public final class ServerRuntimeState: Identifiable {
         self.history = history
         self.lastUpdated = lastUpdated
         self.isVisibleInDetail = isVisibleInDetail
+        if let initialContainers = latestSnapshot?.containers {
+            self.latestContainers = initialContainers
+            if initialContainers.hasRuntime {
+                self.containersRevision = 1
+            }
+        }
     }
 
     public func applySnapshot(_ snapshot: MetricSnapshot, point: TimeSeriesPoint? = nil) {
+        let containersChanged = (latestContainers != snapshot.containers)
         latestSnapshot = snapshot
         lastUpdated = snapshot.timestamp
         history.append(point ?? snapshot.toTimeSeriesPoint())
+        if containersChanged {
+            latestContainers = snapshot.containers
+            containersRevision &+= 1
+        }
+    }
+
+    /// Patches a single container row immediately after a lifecycle action (start/stop/restart)
+    /// without waiting for the periodic 6s container collector tick.
+    public func updateSingleContainer(_ updated: ContainerEntry, runtime: ContainerRuntimeKind? = nil) {
+        var summary = latestContainers
+        if summary.runtime == nil, let runtime {
+            summary.runtime = runtime
+        }
+        if summary.availability != .ok {
+            summary.availability = .ok
+        }
+        if let idx = summary.containers.firstIndex(where: { $0.id == updated.id || $0.name == updated.name }) {
+            var merged = updated
+            if merged.state.isRunning {
+                if summary.containers[idx].state.isRunning {
+                    merged.cpuPercent = merged.cpuPercent ?? summary.containers[idx].cpuPercent
+                    merged.memoryUsedBytes = merged.memoryUsedBytes ?? summary.containers[idx].memoryUsedBytes
+                    merged.memoryLimitBytes = merged.memoryLimitBytes ?? summary.containers[idx].memoryLimitBytes
+                    merged.memoryPercent = merged.memoryPercent ?? summary.containers[idx].memoryPercent
+                }
+            } else {
+                merged.cpuPercent = nil
+                merged.memoryUsedBytes = nil
+                merged.memoryLimitBytes = nil
+                merged.memoryPercent = nil
+            }
+            summary.containers[idx] = merged
+        } else {
+            summary.containers.append(updated)
+        }
+        guard summary != latestContainers else { return }
+        latestContainers = summary
+        if var snapshot = latestSnapshot {
+            snapshot.containers = summary
+            latestSnapshot = snapshot
+        }
+        containersRevision &+= 1
     }
 
     public func resetRuntimeData(clearHistory: Bool = false) {
+        let hadContainers = latestContainers != .unavailable
         staticInfo = nil
         latestSnapshot = nil
         lastUpdated = nil
+        if hadContainers {
+            latestContainers = .unavailable
+            containersRevision &+= 1
+        }
         if clearHistory {
             history.removeAll(keepingCapacity: true)
         }
