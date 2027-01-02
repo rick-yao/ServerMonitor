@@ -263,29 +263,36 @@ struct ContainersTabView: View {
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .liquidGlassCapsule(
-                tint: selectedServerFilter == nil ? nil : Color.accentColor.opacity(0.16),
-                interactive: true
-            )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .liquidGlassCapsule(
+            tint: selectedServerFilter == nil ? nil : Color.accentColor.opacity(0.16),
+            interactive: true
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    selectedServerFilter == nil
+                        ? Color.primary.opacity(0.10)
+                        : Color.accentColor.opacity(0.24),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+        )
         .fixedSize(horizontal: true, vertical: false)
         .pointingHandCursor()
     }
 
     private var statusFilterPicker: some View {
-        Picker("状态", selection: $statusFilter) {
-            ForEach(StatusFilter.allCases) { f in
-                Text(f.rawValue).tag(f)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(minWidth: 196, maxWidth: 236)
-        .pointingHandCursor()
+        LiquidGlassSegmentedControl(
+            options: StatusFilter.allCases,
+            selection: $statusFilter,
+            label: \.rawValue,
+            controlSize: .small
+        )
     }
 
     private func summarySearchField(width: CGFloat?) -> some View {

@@ -915,12 +915,17 @@ private struct ContainerLogsPaneView: View {
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .liquidGlassCapsule(interactive: true)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .liquidGlassCapsule(interactive: true)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                            .allowsHitTesting(false)
+                    )
                     .fixedSize(horizontal: true, vertical: false)
                     .pointingHandCursor()
 
@@ -1124,10 +1129,12 @@ private struct FlowChipsWrap: View {
     let items: [String]
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], alignment: .leading, spacing: 6) {
+        MetadataFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
             ForEach(items, id: \.self) { text in
                 Text(text)
                     .font(AppTypography.codeMeta)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3.5)
                     .background(Color.accentColor.opacity(0.11), in: Capsule())

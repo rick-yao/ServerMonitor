@@ -221,15 +221,12 @@ struct OverviewWallView: View {
     }
 
     private var summaryFilterPicker: some View {
-        Picker("状态筛选", selection: $filterStatus) {
-            ForEach(StatusFilter.allCases) { option in
-                Text(option.rawValue).tag(option)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(minWidth: 185, maxWidth: 230)
-        .pointingHandCursor()
+        LiquidGlassSegmentedControl(
+            options: StatusFilter.allCases,
+            selection: $filterStatus,
+            label: \.rawValue,
+            controlSize: .small
+        )
     }
 
     private func summarySearchField(width: CGFloat?) -> some View {

@@ -252,16 +252,12 @@ struct ContainerModuleView: View {
     }
 
     private var statusFilterPicker: some View {
-        Picker("筛选状态", selection: $statusFilter) {
-            ForEach(StatusFilter.allCases) { filter in
-                Text(filter.rawValue).tag(filter)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .frame(width: 186)
-        .pointingHandCursor()
+        LiquidGlassSegmentedControl(
+            options: StatusFilter.allCases,
+            selection: $statusFilter,
+            label: \.rawValue,
+            controlSize: .small
+        )
     }
 
     private func searchField(width: CGFloat?) -> some View {

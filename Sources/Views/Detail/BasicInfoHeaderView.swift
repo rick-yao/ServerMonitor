@@ -254,16 +254,12 @@ struct BasicInfoHeaderView: View {
 
     private var headerControlsGroup: some View {
         HStack(alignment: .center, spacing: 8) {
-            Picker("趋势窗口", selection: timeRangeBinding) {
-                ForEach(ChartTimeRange.allCases) { range in
-                    Text(range.label).tag(range)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .frame(width: 192)
-            .pointingHandCursor()
+            LiquidGlassSegmentedControl(
+                options: ChartTimeRange.allCases,
+                selection: timeRangeBinding,
+                label: \.label,
+                controlSize: .small
+            )
             .help("切换下方所有实时趋势图的时间窗口")
 
             let isPinned = store.isServerPinned(runtime.id)

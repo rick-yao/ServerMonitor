@@ -429,12 +429,17 @@ struct MainWindowView<DetailContent: View>: View {
                             .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(.orange)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .liquidGlassCapsule(tint: .orange.opacity(0.18), interactive: true)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .liquidGlassCapsule(tint: .orange.opacity(0.18), interactive: true)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                )
                 .pointingHandCursor()
                 .help("当前处于演示模式，点击切换或打开设置")
             }
