@@ -1,5 +1,13 @@
 # 更新日志 (Changelog)
 
+## v1.6.2 (2027-01-02)
+
+### macOS
+- **统一高通透液态玻璃分段切换器**：新增 `LiquidGlassSegmentedControl` 组件（磨砂胶囊轨道 + `Glass.clear.interactive()` 高通透光学玻璃滑块与平滑切换动效），统一替换主机详情页趋势窗口、全部概览顶部筛选、容器页状态筛选以及主机详情容器模块中的原生灰底分段控件。
+- **修复菜单液态玻璃胶囊与端口绑定折行**：将「全部主机」、实时日志 `Tail` 与「演示模式」菜单的 `.liquidGlassCapsule` 移至 `.menuStyle(.borderlessButton)` 外层，避免 AppKit 剥离玻璃材质；容器详情页「端口绑定」由固定列宽网格改为流式单行布局（`MetadataFlowLayout`），彻底消除端口映射提前折断成两行的问题。
+
+---
+
 ## v1.6.1 (2027-01-02)
 
 ### 核心引擎（macOS & iOS 共用）
