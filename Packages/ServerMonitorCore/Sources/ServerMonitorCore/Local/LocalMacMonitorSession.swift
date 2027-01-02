@@ -582,7 +582,7 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
     private func sampleDiskMountsThrottled(now: Date) -> [DiskMountMetrics] {
         if let last = lastDiskMountsPoll,
            !cachedDiskMounts.isEmpty,
-           now.timeIntervalSince(last) < 15.0 {
+           now.timeIntervalSince(last) < 60.0 {
             return cachedDiskMounts
         }
         lastDiskMountsPoll = now

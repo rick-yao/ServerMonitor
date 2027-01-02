@@ -606,6 +606,7 @@ private struct ServerOverviewCard: View {
             }
         }
         .opacity(isLive ? 1.0 : 0.48)
+        .transaction { $0.animation = nil }
     }
 
     @ViewBuilder
@@ -714,8 +715,9 @@ private struct ServerOverviewCard: View {
                 .font(AppTypography.codeMeta)
                 .lineLimit(1)
 
-                // Row 2: Thermal / GPU / Containers / Threads badges (auto-wraps on narrow 3-col cards so values never truncate)
-                MetadataFlowLayout(horizontalSpacing: 6, verticalSpacing: 5) {
+                // Row 2: Thermal / GPU / Containers / Threads badges
+                // Single-pass HStack eliminates two-pass MetadataFlowLayout sizeThatFits overhead on every tick.
+                HStack(spacing: 5) {
                     if let temp = snapshot.thermal.primaryCelsius {
                         footerMetaPill(
                             icon: "thermometer.medium",
@@ -752,7 +754,10 @@ private struct ServerOverviewCard: View {
                         iconColor: .secondary,
                         text: "线程 \(MetricFormatters.formatCount(snapshot.processSummary.totalThreads))"
                     )
+
+                    Spacer(minLength: 0)
                 }
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 HStack {
@@ -768,6 +773,7 @@ private struct ServerOverviewCard: View {
         }
         .opacity(isLive ? 1.0 : 0.6)
         .padding(.top, 2)
+        .transaction { $0.animation = nil }
     }
 
     private func footerMetaPill(icon: String, iconColor: Color, text: String) -> some View {

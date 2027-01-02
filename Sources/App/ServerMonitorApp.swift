@@ -890,6 +890,24 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        store?.setMainWindowKeyState(true)
+        if let window = mainWindow {
+            store?.setMainWindowOccluded(!window.occlusionState.contains(.visible))
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === mainWindow else { return }
+        store?.setMainWindowKeyState(false)
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        store?.setMainWindowOccluded(!window.occlusionState.contains(.visible))
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow else { return }
         if closingWindow === mainWindow {
@@ -910,7 +928,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let store = self.store else { return }
-                if let payload = store.exportLiveSnapshot(fullPopoverPayload: self.isAgentPopoverOpen) {
+                if let payload = store.exportLiveSnapshotIfNeeded(fullPopoverPayload: self.isAgentPopoverOpen) {
                     DualProcessIPC.postLiveSnapshot(payload)
                 }
             }
@@ -919,7 +937,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(450))
             guard let self, let store = self.store else { return }
-            if let payload = store.exportLiveSnapshot(fullPopoverPayload: self.isAgentPopoverOpen) {
+            if let payload = store.exportLiveSnapshotIfNeeded(fullPopoverPayload: self.isAgentPopoverOpen) {
                 DualProcessIPC.postLiveSnapshot(payload)
             }
         }
@@ -993,9 +1011,8 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isAgentPopoverOpen = isOpen
-                if isOpen, let store = self.store,
-                   let payload = store.exportLiveSnapshot(fullPopoverPayload: true) {
-                    DualProcessIPC.postLiveSnapshot(payload)
+                if isOpen, let store = self.store {
+                    DualProcessIPC.postLiveSnapshot(store.exportLiveSnapshot())
                 }
             }
         }

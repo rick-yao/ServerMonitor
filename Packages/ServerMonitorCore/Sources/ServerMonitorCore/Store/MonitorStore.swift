@@ -47,6 +47,8 @@ public final class MonitorStore {
     @ObservationIgnored private var hasConnectedInitialEnabledServers: Bool = false
     @ObservationIgnored private let initialDemoSelectIndex: Int?
     @ObservationIgnored private var isMainWindowVisible: Bool = true
+    @ObservationIgnored private var isMainWindowKey: Bool = true
+    @ObservationIgnored private var isMainWindowOccluded: Bool = false
     @ObservationIgnored private var isSystemSleeping: Bool = false
     @ObservationIgnored public var onPersistedServersDidChange: (() -> Void)?
 
@@ -800,13 +802,60 @@ public final class MonitorStore {
 
     public func setRefreshInterval(_ interval: RefreshInterval) {
         settings.refreshInterval = interval
-        for session in activeSessions.values {
+        for (serverID, session) in activeSessions {
+            let effective = effectiveInterval(for: serverID)
             Task {
-                await session.updateInterval(interval)
+                await session.updateInterval(effective)
             }
         }
         if settings.demoModeEnabled && !isSystemSleeping {
             restartDemoTicker()
+        }
+    }
+
+    /// Updates active/inactive focus state of the macOS main window to automatically lower
+    /// UI render cadence & local Mac sampling when unfocused, without restarting any SSH session.
+    public func setMainWindowKeyState(_ isKey: Bool) {
+        guard isMainWindowKey != isKey else { return }
+        isMainWindowKey = isKey
+        syncLocalSessionCadence()
+        if isKey && !isMainWindowOccluded {
+            metricCoalesceTask?.cancel()
+            metricCoalesceTask = nil
+            flushPendingMetricFrames()
+        }
+    }
+
+    /// Updates macOS window occlusion state (minimized or fully covered by another window).
+    /// While occluded, SwiftUI renders are suppressed completely (0% UI CPU) while RingBuffer
+    /// history continues recording silently in memory; becoming visible flushes immediately.
+    public func setMainWindowOccluded(_ isOccluded: Bool) {
+        guard isMainWindowOccluded != isOccluded else { return }
+        isMainWindowOccluded = isOccluded
+        syncLocalSessionCadence()
+        if !isOccluded {
+            metricCoalesceTask?.cancel()
+            metricCoalesceTask = nil
+            flushPendingMetricFrames()
+        }
+    }
+
+    private func effectiveInterval(for serverID: UUID) -> RefreshInterval {
+        // Only throttle local Mac session directly (zero-reconnect in-memory interval update);
+        // never restart remote SSH sessions on focus changes.
+        if serverID == ServerConfig.localHostID, (!isMainWindowKey || isMainWindowOccluded) {
+            return settings.refreshInterval.rawValue < RefreshInterval.fiveSeconds.rawValue
+                ? .fiveSeconds
+                : settings.refreshInterval
+        }
+        return settings.refreshInterval
+    }
+
+    private func syncLocalSessionCadence() {
+        guard let localSession = activeSessions[ServerConfig.localHostID] else { return }
+        let target = effectiveInterval(for: ServerConfig.localHostID)
+        Task {
+            await localSession.updateInterval(target)
         }
     }
 
@@ -1155,28 +1204,31 @@ public final class MonitorStore {
         }
     }
 
-    /// Exports a live snapshot for the sibling menu-bar agent process.
-    /// When `fullPopoverPayload == false` (popover closed), only exports the single pinned server's
-    /// minimal CPU/network scalars (or returns `nil` if the menu bar doesn't show live text),
-    /// eliminating per-second JSON serialization of all servers.
-    public func exportLiveSnapshot(fullPopoverPayload: Bool = true) -> IPCProcessLiveSnapshot? {
+    /// Exports a full live snapshot for all servers (used when the menu bar popover is open & by tests).
+    public func exportLiveSnapshot() -> IPCProcessLiveSnapshot {
         let pinnedID = settings.pinnedMenuBarServerID
-
-        if !fullPopoverPayload {
-            guard settings.showMenuBarIcon,
-                  settings.pinnedMenuBarMetric != .iconOnly || pinnedID != nil else {
-                return nil
-            }
-            guard let target = pinnedMenuBarServer else { return nil }
-            let item = makeIPCServerItem(for: target, includeHeavyModules: false)
-            return IPCProcessLiveSnapshot(servers: [item])
-        }
-
         let items = servers.map { server in
             let includeStatic = (pinnedID == nil || server.id == pinnedID)
             return makeIPCServerItem(for: server, includeHeavyModules: true, includeStatic: includeStatic)
         }
         return IPCProcessLiveSnapshot(servers: items)
+    }
+
+    /// Exports a live snapshot only when needed by the sibling menu-bar agent process.
+    /// When `fullPopoverPayload == false` (popover closed), only exports the single pinned server's
+    /// minimal CPU/network scalars (or returns `nil` if the menu bar doesn't show live text).
+    public func exportLiveSnapshotIfNeeded(fullPopoverPayload: Bool) -> IPCProcessLiveSnapshot? {
+        if fullPopoverPayload {
+            return exportLiveSnapshot()
+        }
+        let pinnedID = settings.pinnedMenuBarServerID
+        guard settings.showMenuBarIcon,
+              settings.pinnedMenuBarMetric != .iconOnly || pinnedID != nil else {
+            return nil
+        }
+        guard let target = pinnedMenuBarServer else { return nil }
+        let item = makeIPCServerItem(for: target, includeHeavyModules: false)
+        return IPCProcessLiveSnapshot(servers: [item])
     }
 
     private func makeIPCServerItem(
@@ -1287,13 +1339,22 @@ public final class MonitorStore {
     }
 
     private func scheduleMetricFrameCoalesceFlush() {
-        guard metricCoalesceTask == nil else { return }
-        let delayMs = (selectedSidebarItem == .overview) ? 600 : 1_000
+        guard metricCoalesceTask == nil, !isMainWindowOccluded else { return }
+        let delayMs: Int
+        if !isMainWindowKey {
+            // Unfocused visible window (e.g. side monitor): smooth 5s batched refresh -> <1% CPU
+            delayMs = 5_000
+        } else if selectedSidebarItem == .overview {
+            // Focused Overview wall: align all servers into ~1 synchronized commit per refresh cycle
+            delayMs = max(1_000, settings.refreshInterval.rawValue * 500)
+        } else {
+            delayMs = 1_500
+        }
         metricCoalesceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard let self else { return }
             self.metricCoalesceTask = nil
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !self.isMainWindowOccluded else { return }
             self.flushPendingMetricFrames()
         }
     }
@@ -1333,14 +1394,28 @@ public final class MonitorStore {
             let point = frame.snapshot.toTimeSeriesPoint(
                 includeVirtualNetwork: settings.showVirtualNetworkInterfaces
             )
+            // When the macOS main window is completely occluded/minimized, skip SwiftUI
+            // observation writes entirely (keep only bounded history + latest pending snapshot)
+            // so hidden windows burn ~0% UI CPU and snap to fresh data the instant they reappear.
+            if isMainWindowOccluded && server.latestSnapshot != nil {
+                pendingMetricFrames[serverId, default: []].append((frame.snapshot, point))
+                // Cap pending queue per server to avoid unbounded buildup if occluded for hours
+                if var list = pendingMetricFrames[serverId], list.count > 60 {
+                    for earlier in list.dropLast(1) {
+                        server.history.append(earlier.point)
+                    }
+                    list = [list.last!]
+                    pendingMetricFrames[serverId] = list
+                }
+                return
+            }
+
             // Apply immediately for:
             // 1. First snapshot of a newly connected server (instant initial paint)
-            // 2. Single-server setups or the server currently open in Detail View
-            // Coalesce staggered multi-server frames in Overview/Containers into a single batched
-            // SwiftUI layout & CA::Transaction commit to cut main-thread CPU by ~60%.
+            // 2. Single-server setups or the server currently open in Detail View (when focused)
+            // Otherwise coalesce multi-server ticks into one synchronized batch commit.
             let shouldApplyImmediately = (server.latestSnapshot == nil)
-                || server.isVisibleInDetail
-                || servers.count <= 1
+                || (isMainWindowKey && (server.isVisibleInDetail || servers.count <= 1))
             if shouldApplyImmediately {
                 server.applySnapshot(frame.snapshot, point: point)
                 if !server.connectionState.isConnected {
