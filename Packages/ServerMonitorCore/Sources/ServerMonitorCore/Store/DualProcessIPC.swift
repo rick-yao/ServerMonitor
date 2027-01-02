@@ -8,6 +8,7 @@ public enum DualProcessIPC {
     public static let openSettingsNotification = Notification.Name("com.servermonitor.app.ipc.openSettings")
     public static let stateDidChangeNotification = Notification.Name("com.servermonitor.app.ipc.stateDidChange")
     public static let liveSnapshotNotification = Notification.Name("com.servermonitor.app.ipc.liveSnapshot")
+    public static let popoverVisibilityNotification = Notification.Name("com.servermonitor.app.ipc.popoverVisibility")
     public static let reconnectAllNotification = Notification.Name("com.servermonitor.app.ipc.reconnectAll")
     public static let reconnectServerNotification = Notification.Name("com.servermonitor.app.ipc.reconnectServer")
     public static let quitAllNotification = Notification.Name("com.servermonitor.app.ipc.quitAll")
@@ -15,6 +16,7 @@ public enum DualProcessIPC {
     public static let senderPIDKey = "senderPID"
     public static let serverIDKey = "serverID"
     public static let payloadKey = "payload"
+    public static let isOpenKey = "isOpen"
 
     public static var currentPID: Int32 {
         ProcessInfo.processInfo.processIdentifier
@@ -69,12 +71,19 @@ public enum DualProcessIPC {
         post(quitAllNotification)
     }
 
+    public static func postPopoverVisibility(isOpen: Bool) {
+        post(popoverVisibilityNotification, extraInfo: [isOpenKey: isOpen])
+    }
+
     public static func postLiveSnapshot(_ snapshot: IPCProcessLiveSnapshot) {
-        guard let data = try? JSONEncoder().encode(snapshot),
-              let json = String(data: data, encoding: .utf8) else {
-            return
+        // Offload JSON serialization off the MainActor so periodic menu-bar sync never spikes UI thread CPU.
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? JSONEncoder().encode(snapshot),
+                  let json = String(data: data, encoding: .utf8) else {
+                return
+            }
+            post(liveSnapshotNotification, extraInfo: [payloadKey: json])
         }
-        post(liveSnapshotNotification, extraInfo: [payloadKey: json])
     }
 
     public static func decodeLiveSnapshot(from notification: Notification) -> IPCProcessLiveSnapshot? {

@@ -691,19 +691,23 @@ private struct ServerOverviewCard: View {
                 let rx = snapshot.network.totalRxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
                 let tx = snapshot.network.totalTxBytesPerSec(includeVirtual: settings.showVirtualNetworkInterfaces)
 
-                // Row 1: Network RX / TX
-                HStack(spacing: 12) {
+                // Row 1: Network RX / TX (fixed min-width + monospacedDigit avoids SwiftUI HStack relayout on every tick)
+                HStack(spacing: 10) {
                     Label(
                         MetricFormatters.formatSpeed(rx, unit: settings.speedUnit),
                         systemImage: "arrow.down"
                     )
                     .foregroundStyle(.blue)
+                    .monospacedDigit()
+                    .frame(minWidth: 92, alignment: .leading)
 
                     Label(
                         MetricFormatters.formatSpeed(tx, unit: settings.speedUnit),
                         systemImage: "arrow.up"
                     )
                     .foregroundStyle(.green)
+                    .monospacedDigit()
+                    .frame(minWidth: 92, alignment: .leading)
 
                     Spacer(minLength: 0)
                 }
@@ -773,6 +777,7 @@ private struct ServerOverviewCard: View {
                 .foregroundStyle(iconColor)
             Text(text)
                 .font(AppTypography.codeMeta)
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }

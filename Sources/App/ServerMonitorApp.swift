@@ -527,6 +527,9 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
 
         pop.contentViewController = controller
         popover = pop
+        if isUIProcessActive {
+            DualProcessIPC.postPopoverVisibility(isOpen: true)
+        }
         pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         pop.contentViewController?.view.window?.makeKey()
     }
@@ -542,6 +545,9 @@ final class AgentAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate
 
     private func tearDownPopover() {
         guard let pop = popover else { return }
+        if isUIProcessActive {
+            DualProcessIPC.postPopoverVisibility(isOpen: false)
+        }
         (pop.contentViewController as? AppKitMenuBarPopoverController)?.stopLiveRefreshTimer()
         pop.delegate = nil
         pop.contentViewController = nil
@@ -676,12 +682,14 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var liveSyncTimer: Timer?
+    private var isAgentPopoverOpen: Bool = false
 
     private nonisolated(unsafe) var sleepObserver: NSObjectProtocol?
     private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var ipcOpenMainObserver: NSObjectProtocol?
     private nonisolated(unsafe) var ipcOpenSettingsObserver: NSObjectProtocol?
     private nonisolated(unsafe) var ipcStateObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var ipcPopoverVisibilityObserver: NSObjectProtocol?
     private nonisolated(unsafe) var ipcReconnectAllObserver: NSObjectProtocol?
     private nonisolated(unsafe) var ipcReconnectServerObserver: NSObjectProtocol?
     private nonisolated(unsafe) var ipcQuitObserver: NSObjectProtocol?
@@ -899,17 +907,21 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func startLiveSnapshotBroadcast() {
         liveSyncTimer?.invalidate()
-        liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let store = self.store else { return }
-                DualProcessIPC.postLiveSnapshot(store.exportLiveSnapshot())
+                if let payload = store.exportLiveSnapshot(fullPopoverPayload: self.isAgentPopoverOpen) {
+                    DualProcessIPC.postLiveSnapshot(payload)
+                }
             }
         }
-        // Push an initial snapshot promptly
+        // Push an initial slim snapshot promptly
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(450))
             guard let self, let store = self.store else { return }
-            DualProcessIPC.postLiveSnapshot(store.exportLiveSnapshot())
+            if let payload = store.exportLiveSnapshot(fullPopoverPayload: self.isAgentPopoverOpen) {
+                DualProcessIPC.postLiveSnapshot(payload)
+            }
         }
     }
 
@@ -971,6 +983,23 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
+        ipcPopoverVisibilityObserver = distCenter.addObserver(
+            forName: DualProcessIPC.popoverVisibilityNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard !DualProcessIPC.isFromSelf(notification) else { return }
+            let isOpen = (notification.userInfo?[DualProcessIPC.isOpenKey] as? Bool) ?? false
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isAgentPopoverOpen = isOpen
+                if isOpen, let store = self.store,
+                   let payload = store.exportLiveSnapshot(fullPopoverPayload: true) {
+                    DualProcessIPC.postLiveSnapshot(payload)
+                }
+            }
+        }
+
         ipcReconnectAllObserver = distCenter.addObserver(
             forName: DualProcessIPC.reconnectAllNotification,
             object: nil,
@@ -1024,6 +1053,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let ipcOpenMainObserver { distCenter.removeObserver(ipcOpenMainObserver) }
         if let ipcOpenSettingsObserver { distCenter.removeObserver(ipcOpenSettingsObserver) }
         if let ipcStateObserver { distCenter.removeObserver(ipcStateObserver) }
+        if let ipcPopoverVisibilityObserver { distCenter.removeObserver(ipcPopoverVisibilityObserver) }
         if let ipcReconnectAllObserver { distCenter.removeObserver(ipcReconnectAllObserver) }
         if let ipcReconnectServerObserver { distCenter.removeObserver(ipcReconnectServerObserver) }
         if let ipcQuitObserver { distCenter.removeObserver(ipcQuitObserver) }

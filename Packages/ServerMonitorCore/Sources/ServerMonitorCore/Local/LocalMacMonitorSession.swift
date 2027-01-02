@@ -27,6 +27,10 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
     private var previousDiskBytes: (read: UInt64, write: UInt64)?
     private var previousSampleDate: Date?
 
+    // Throttled local disk mounts (avoid triggering macOS CacheDelete / IOKit APFS scans every 1s)
+    private var cachedDiskMounts: [DiskMountMetrics] = []
+    private var lastDiskMountsPoll: Date?
+
     // Throttled local process state (avoid spawning setuid /bin/ps more often than every 3s)
     private var cachedProcessSummary: ProcessThreadSummary = .empty
     private var cachedTopProcesses: [ProcessEntry] = []
@@ -138,6 +142,7 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         previousDiskBytes = nil
         previousSampleDate = nil
         lastProcessPoll = nil
+        lastDiskMountsPoll = nil
     }
 
     private func emitSampleFrame() {
@@ -200,12 +205,13 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         let memory = sampleMemory()
         let network = sampleNetwork(dt: dt)
         let diskIO = sampleDiskIO(dt: dt)
-        let mounts = Self.sampleDiskMounts()
-        let thermal = emit ? MacThermalReader.sample() : .empty
-        let gpus = Self.sampleGPUs(gpuTemperatureCelsius: thermal.gpuCelsius)
-        let uptime = Self.sampleUptime()
 
         guard emit else { return nil }
+
+        let mounts = sampleDiskMountsThrottled(now: now)
+        let thermal = MacThermalReader.sample()
+        let gpus = Self.sampleGPUs(gpuTemperatureCelsius: thermal.gpuCelsius)
+        let uptime = Self.sampleUptime()
 
         let (procSummary, topProcesses) = includeProcesses
             ? sampleProcessesThrottled(now: now)
@@ -571,6 +577,18 @@ public actor LocalMacMonitorSession: SSHMonitoringSession {
         previousDiskBytes = (readTotal, writeTotal)
 
         return DiskIOMetrics(readBytesPerSec: readRate, writeBytesPerSec: writeRate)
+    }
+
+    private func sampleDiskMountsThrottled(now: Date) -> [DiskMountMetrics] {
+        if let last = lastDiskMountsPoll,
+           !cachedDiskMounts.isEmpty,
+           now.timeIntervalSince(last) < 15.0 {
+            return cachedDiskMounts
+        }
+        lastDiskMountsPoll = now
+        let mounts = Self.sampleDiskMounts()
+        cachedDiskMounts = mounts
+        return mounts
     }
 
     private static func sampleDiskMounts() -> [DiskMountMetrics] {
